@@ -267,7 +267,6 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
   // Shift- or ⌘-clicked items join the selection (sel stays the one the inspector shows).
   const [picked, setPicked] = useState<string[]>([])
   const [waves, setWaves] = useState<Record<string, string>>({})
-  const clipboard = useRef<Item[]>([])
   const [rec, setRec] = useState<{ stop: () => void; since: number } | null>(null)
   const [, tick] = useState(0)
   const [exportPanel, setExportPanel] = useState(false)
@@ -407,15 +406,26 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
     select(null)
   }
   // Copy, paste (at the playhead) and duplicate (right after). Video-track clips are inserted where they land.
-  const copy = () => void (clipboard.current = structuredClone(p.items.filter((it) => chosen.includes(it.id))))
+  const copy = () => {
+    const items = structuredClone(p.items.filter((it) => chosen.includes(it.id)))
+    if (items.length) clipboard = { items, tracks: structuredClone(p.tracks.filter((t) => items.some((it) => it.track === t.id))) }
+  }
   const paste = (at = time) => {
-    const items = clipboard.current
+    const { items, tracks } = clipboard
     if (!items.length) return
     const first = Math.min(...items.map((it) => it.start))
     // New ids; what was linked to a pasted clip is linked to its copy (and moves with it), anything else loses its link.
     const ids = new Map(items.map((it) => [it.id, crypto.randomUUID()]))
     const fresh = (it: Item): Item => ({ ...structuredClone(it), id: ids.get(it.id)!, link: it.link && ids.get(it.link) })
     change((x) => {
+      // From another edit: each track lands on this edit's track of the same kind and name, or a new one like it.
+      const onto = new Map<string, string>()
+      for (const t of tracks.filter((t) => t.id !== MAIN && !x.tracks.some((y) => y.id === t.id))) {
+        let target = x.tracks.find((y) => y.id !== MAIN && y.kind === t.kind && y.name === t.name && !y.locked && ![...onto.values()].includes(y.id))
+        if (!target) x.tracks.push((target = { id: crypto.randomUUID(), kind: t.kind, name: t.name }))
+        onto.set(t.id, target.id)
+      }
+      const moved = (it: Item): Item => (onto.has(it.track) ? { ...it, track: onto.get(it.track)! } : it)
       const mains = items.filter((it) => it.track === MAIN).map(fresh)
       if (mains.length) {
         const main = x.items.filter((it) => it.track === MAIN)
@@ -423,7 +433,7 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
         x.items = [...main, ...x.items.filter((it) => it.track !== MAIN)]
       }
       // A pasted clip keeps its old start until it's laid out; what's linked to it keeps its own too, and moves with it.
-      for (const it of items.filter((y) => y.track !== MAIN && x.tracks.some((t) => t.id === y.track)))
+      for (const it of items.filter((y) => y.track !== MAIN).map(moved).filter((y) => x.tracks.some((t) => t.id === y.track)))
         x.items.push(it.link && ids.has(it.link) ? fresh(it) : { ...fresh(it), start: +(at + it.start - first).toFixed(3) })
     })
   }
@@ -1187,6 +1197,9 @@ function Keyed({ it, prop, label, local, min, max, step, plain, show, set, chang
 
 const FONTS: [NonNullable<Item['font']>, string][] = [['sans', 'Sans'], ['rounded', 'Rounded'], ['serif', 'Serif'], ['mono', 'Mono'], ['impact', 'Impact']]
 // Speed ramps: the clip cut in five equal parts of its footage, each at these times its speed.
+// What ⌘C copied, with its tracks: kept outside any one edit, so it pastes into another.
+let clipboard: { items: Item[]; tracks: Track[] } = { items: [], tracks: [] }
+
 const RAMPS: [string, number[]][] = [['Slow-mo in the middle', [1, 0.6, 0.3, 0.6, 1]], ['Speeds up', [0.7, 1, 1.4, 2, 2.6]], ['Slows down', [2.6, 2, 1.4, 1, 0.7]]]
 
 function Inspector({ it, p, time, change, changeAll, onExtract, say }: {
@@ -1559,7 +1572,7 @@ function Tips() {
   const keys: [string, string][] = [['Space', 'Play / pause'], ['J K L', 'Play backwards, pause, play (again for 2×, 4×)'],
     ['← →', 'One frame back / forward (⇧ one second)'], ['↑ ↓', 'Previous / next cut'], ['Home End', 'To the start / end'],
     ['S or ⌘B', 'Split at the playhead'], ['F', 'Freeze the frame at the playhead for a second'], ['⌫', 'Delete the selected items'],
-    ['⇧ or ⌘ click', 'Select more than one'], ['⌘A', 'Select everything'], ['⌘C ⌘X ⌘V', 'Copy, cut, paste at the playhead'], ['⌘D', 'Duplicate'],
+    ['⇧ or ⌘ click', 'Select more than one'], ['⌘A', 'Select everything'], ['⌘C ⌘X ⌘V', 'Copy, cut, paste at the playhead (into another edit too)'], ['⌘D', 'Duplicate'],
     ['⌥← ⌥→', 'Nudge the selected text, sound or overlay a frame (⇧ a second)'], ['I O', 'Mark the part to export (⌥X clears)'], ['M', 'Add or remove a marker at the playhead (↑ ↓ stop at markers too)'],
     ['+ − or pinch', 'Zoom the timeline (⌘ scroll too)'], ['⇧Z', 'Fit the whole video'], ['⇧⌘F', 'Full-screen preview'], ['⌘Z ⇧⌘Z', 'Undo / redo']]
   return (

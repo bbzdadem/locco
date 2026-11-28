@@ -168,7 +168,7 @@ A timeline editor for putting videos together, whether they come from a Series o
 | ⌫ | Delete the selected items |
 | ⇧ or ⌘ click | Select more than one |
 | ⌘A | Select everything |
-| ⌘C ⌘X ⌘V | Copy, cut, paste at the playhead |
+| ⌘C ⌘X ⌘V | Copy, cut, paste at the playhead, also into another edit |
 | ⌘D | Duplicate |
 | ⌥← ⌥→ | Nudge the selected text, sound or overlay by a frame (⇧ for a second) |
 | I O | Mark the part to export (⌥X clears it) |
