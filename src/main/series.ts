@@ -578,6 +578,10 @@ export async function writeRecap(s: Series, index: number): Promise<{ recap: str
 
 // --- The cut ---
 
+// Export flags that drop every tag from the finished file: inputs' metadata and chapters, the "Lavf"/"Lavc" encoder
+// names, and x264's settings note (an SEI unit in the video stream). Keeps location, device and tool details out of uploads.
+export const STRIP = ['-map_metadata', '-1', '-map_chapters', '-1', '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
+  '-bsf:v', 'filter_units=remove_types=6']
 export const ffmpeg = () => (app.isPackaged ? join(process.resourcesPath, 'ffmpeg') : join(app.getAppPath(), 'node_modules/ffmpeg-static/ffmpeg'))
 
 // ffmpeg prints a file's details to stderr (and exits with an error when given no output); read length and audio from that.
@@ -646,7 +650,7 @@ export async function render(req: RenderRequest): Promise<string> {
   const safe = req.name.replace(/[^a-z0-9-]+/gi, '-').slice(0, 60)
   const file = req.preview ? `preview-${safe}.mp4` : `${safe}-${Date.now()}.mp4`
   args.push('-filter_complex', filters.join(';'), '-map', '[v]', '-map', '[aout]', '-c:v', 'libx264', '-preset', req.preview ? 'ultrafast' : 'veryfast',
-    '-crf', req.preview ? '28' : '20', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', media(file))
+    '-crf', req.preview ? '28' : '20', '-c:a', 'aac', '-b:a', '160k', ...STRIP, '-movflags', '+faststart', media(file))
   await run(ffmpeg(), args, { maxBuffer: 16 * 1024 * 1024 }).catch((e) => {
     throw new Error(`Rendering failed: ${String(e.stderr || e.message).trim().split('\n').at(-1)}`)
   })

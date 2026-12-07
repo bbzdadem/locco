@@ -9,7 +9,7 @@ import { db, dirs } from './db'
 import { taskInfo } from './kie'
 import { generate } from './tasks'
 import { pathOf } from './media'
-import { ffmpeg, probe, run } from './series'
+import { ffmpeg, probe, run, STRIP } from './series'
 
 export const listProjects = () =>
   (db.prepare('SELECT data FROM edits ORDER BY updated_at DESC').all() as { data: string }[]).map((r) => upgrade(JSON.parse(r.data)))
@@ -300,7 +300,7 @@ async function renderOnce(req: ProjectRender): Promise<string> {
   const high = req.quality === 'high'
   args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', '[aout]', ...(from > 0 ? ['-ss', f3(from)] : []), '-to', f3(to),
     '-c:v', 'libx264', '-preset', req.preview ? 'ultrafast' : high ? 'medium' : 'veryfast', '-crf', req.preview ? '28' : high ? '16' : '20',
-    '-c:a', 'aac', '-b:a', high ? '256k' : '160k', '-movflags', '+faststart', join(dirs.media, file))
+    '-c:a', 'aac', '-b:a', high ? '256k' : '160k', ...STRIP, '-movflags', '+faststart', join(dirs.media, file))
   await run(ffmpeg(), args, { maxBuffer: 16 * 1024 * 1024, timeout: 45 * 60_000 }).catch((e) => {
     if (e.killed) throw new Error('Export stopped: it was still running after 45 minutes. Try a shorter part or the normal quality.')
     throw new Error(`Export failed: ${String(e.stderr || e.message).trim().split('\n').at(-1)}`)
