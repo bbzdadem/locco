@@ -11,6 +11,8 @@ import {
 } from './chat'
 import { dirs, getSetting, openDb, setSetting, usage } from './db'
 import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProjects as listEdits, listVersions, renderProject, saveProject as saveEdit, saveVersion, sound, SOUNDS, thumb, waveform, wordsIn } from './editor'
+import { cliArgs, runCli } from './cli'
+import { addLook, clearLut, importVideo, listLooks, lutName, setLut } from './footage'
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
 import { credits, setKey } from './kie'
@@ -24,7 +26,7 @@ let win: BrowserWindow | null = null
 let keySource: Settings['keySource'] = null
 
 // locco://media/<file> and locco://uploads/<file> serve local files to the window, and nothing outside those folders.
-protocol.registerSchemesAsPrivileged([{ scheme: 'locco', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }])
+protocol.registerSchemesAsPrivileged([{ scheme: 'locco', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
 
 const decrypt = async (b64: string) => (await safeStorage.decryptStringAsync(Buffer.from(b64, 'base64'))).result
 const encrypt = async (text: string) => (await safeStorage.encryptStringAsync(text)).toString('base64')
@@ -73,6 +75,7 @@ const settings = (): Settings => ({
   hasEleven: hasElevenKey(),
   hasClaude: hasClaudeKey(),
   elevenVoices: ELEVEN_VOICES.length,
+  dlogLut: lutName(),
 })
 
 function createWindow() {
@@ -114,11 +117,13 @@ app.whenReady().then(async () => {
 
   protocol.handle('locco', async (req) => {
     const { host, pathname } = new URL(req.url)
-    if (host !== 'media' && host !== 'uploads') return new Response('Not found', { status: 404 })
+    if (host !== 'media' && host !== 'uploads' && host !== 'luts') return new Response('Not found', { status: 404 })
     const path = join(dirs[host], basename(decodeURIComponent(pathname)))
     const size = await stat(path).then((s) => s.size, () => -1)
     if (size < 0) return new Response('Not found', { status: 404 })
-    const headers = { 'Content-Type': mimeOf(path), 'Accept-Ranges': 'bytes' }
+    // Open to the app's own page (CORS), so the preview can grade video and pictures on the graphics card (WebGL won't read
+    // media from another origin without it).
+    const headers = { 'Content-Type': mimeOf(path), 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' }
     // Video players ask for byte ranges to seek; answer them with 206 Partial Content.
     const range = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') ?? '')
     if (!range || (!range[1] && !range[2]))
@@ -214,7 +219,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('edits:list', listEdits)
   ipcMain.handle('edits:save', (_e, p: EditProject) => saveEdit(p))
   ipcMain.handle('edits:delete', (_e, id: string) => deleteEdit(id))
-  ipcMain.handle('edits:render', (_e, req: ProjectRender) => renderProject(req))
+  ipcMain.handle('edits:render', (e, req: ProjectRender) => renderProject(req, (done) => e.sender.send('edits:progress', done)))
   ipcMain.handle('edits:words', (_e, ref: Ref, from: number, to: number) => wordsIn(ref, from, to))
   ipcMain.handle('edits:waveform', (_e, ref: Ref) => waveform(ref))
   ipcMain.handle('edits:extractSound', (_e, ref: Ref, from: number, to: number, speed: number, reverse: boolean) => extractSound(ref, from, to, speed, reverse))
@@ -231,9 +236,21 @@ app.whenReady().then(async () => {
   ipcMain.handle('chat:cancelCall', (_e, messageId: string, callId: string) => cancelCall(messageId, callId))
 
   ipcMain.handle('files:save', (_e, name: string, mime: string, bytes: Uint8Array) => saveUpload(name, mime, bytes))
+  // Videos come in by path (camera files are too big to pass around); D-Log ones are converted, with progress.
+  ipcMain.handle('footage:import', (e, path: string) => importVideo(path, (done) => e.sender.send('footage:progress', { path, done })))
+  ipcMain.handle('looks:add', (_e, name: string, text: string) => addLook(name, text))
+  ipcMain.handle('looks:list', () => listLooks())
+  ipcMain.handle('settings:lut', async (_e, name: string | null, text?: string) => (name ? await setLut(name, text ?? '') : await clearLut(), settings()))
   ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(pathOf(ref)))
   // Which of these files are gone (moved to the Trash, say), as kind/file.
   ipcMain.handle('files:missing', (_e, refs: Ref[]) => refs.filter((r) => !existsSync(pathOf(r))).map((r) => `${r.kind}/${r.file}`))
+  ipcMain.handle('window:fullScreen', (_e, on: boolean) => win?.setFullScreen(on))
+  // A text file the user saves where they like (an edit's captions as .srt).
+  ipcMain.handle('files:saveText', async (_e, name: string, text: string) => {
+    if (!win) return
+    const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: join(app.getPath('downloads'), name.replace(/[/\\:*?"<>|]+/g, ' ').trim()) })
+    if (!canceled && filePath) await writeFile(filePath, text)
+  })
   ipcMain.handle('files:saveAs', async (_e, ref: Ref) => {
     if (!win) return
     const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: join(app.getPath('downloads'), ref.file) })
@@ -255,6 +272,8 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
   ipcMain.handle('tasks:remove', (_e, id: string) => removeTask(id))
 
+  const cli = cliArgs()
+  if (cli) return void runCli(cli)
   createWindow()
   // ⌥Space from anywhere: bring locco up with a fresh chat, or hide it again.
   // ponytail: fails quietly if another app (ChatGPT, Raycast) owns ⌥Space; make it a setting if that bites.

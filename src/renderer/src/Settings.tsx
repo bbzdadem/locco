@@ -16,6 +16,18 @@ export function SettingsDialog({ settings, onClose, onSaved }: { settings: Setti
   const [budget, setBudget] = useState(String(settings.agentBudget))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // The D-Log LUT saves on its own (no Save needed): choosing one converts D-Log videos as they're imported in Edit.
+  const [lut, setLut] = useState(settings.dlogLut)
+  async function chooseLut(file?: File) {
+    setError('')
+    try {
+      const s = await api.setLut(file ? file.name : null, file ? await file.text() : undefined)
+      setLut(s.dlogLut)
+      onSaved(s)
+    } catch (err) {
+      setError(errMsg(err))
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -167,6 +179,19 @@ export function SettingsDialog({ settings, onClose, onSaved }: { settings: Setti
           </div>
           <span className="text-xs text-muted">In agent mode a reply can take up to 8 steps. It stops before anything that would cost more than this.</span>
         </label>
+
+        <div className="flex flex-col gap-2">
+          <span className="font-medium">D-Log footage</span>
+          <div className="flex items-center gap-2">
+            <label className="inline-flex h-10 cursor-pointer items-center rounded-xl border border-line px-3 hover:bg-raised">
+              {lut ? 'Change LUT…' : 'Choose LUT (.cube)…'}
+              <input type="file" accept=".cube" hidden onChange={(e) => (void chooseLut(e.target.files?.[0]), (e.target.value = ''))} />
+            </label>
+            {lut && <span className="min-w-0 truncate text-muted">{lut}</span>}
+            {lut && <button type="button" onClick={() => void chooseLut()} className="ml-auto rounded-lg px-2 py-1.5 text-muted hover:bg-raised hover:text-fg">Remove</button>}
+          </div>
+          <span className="text-xs text-muted">Use your camera maker’s official D-Log to Rec.709 LUT (DJI offers one for D-Log M on its download page). With one chosen, 10-bit videos you import in Edit are converted to normal colour once; HLG and other footage come in unchanged.</span>
+        </div>
 
         {error && <p className="rounded-xl bg-raised px-3 py-2 text-danger">{error}</p>}
 

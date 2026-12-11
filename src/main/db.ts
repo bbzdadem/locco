@@ -4,12 +4,13 @@ import { join } from 'node:path'
 import type { UsageRow } from '../shared/types'
 
 // Everything locco keeps lives in ~/Library/Application Support/locco: locco.db, media/ (results), uploads/ (your attachments).
-export const dirs = { root: '', media: '', uploads: '' }
+export const dirs = { root: '', media: '', uploads: '', luts: '' }
 export let db: DatabaseSync
 
 export function openDb(root: string) {
-  Object.assign(dirs, { root, media: join(root, 'media'), uploads: join(root, 'uploads') })
+  Object.assign(dirs, { root, media: join(root, 'media'), uploads: join(root, 'uploads'), luts: join(root, 'luts') })
   mkdirSync(dirs.media, { recursive: true })
+  mkdirSync(dirs.luts, { recursive: true })
   mkdirSync(dirs.uploads, { recursive: true })
   db = new DatabaseSync(join(root, 'locco.db'))
   db.exec(`

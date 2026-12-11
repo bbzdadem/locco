@@ -1,7 +1,7 @@
 // Short series: the character library, the writers (bible, script, revisions, recaps) and the voice-timed cut.
 // The renderer owns the documents (it's the only writer); this file stores them and does the work it can't.
 import { app } from 'electron'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -16,6 +16,24 @@ import { pathOf } from './media'
 import { getTask } from './tasks'
 
 export const run = promisify(execFile)
+// ffmpeg, telling onProgress how far it is (0-1 of `seconds` of output), about twice a second. Fails the way run() does:
+// an error carrying stderr, with killed set when it ran past `timeout` ms.
+export function runProgress(args: string[], seconds: number, onProgress: (done: number) => void, timeout: number) {
+  return new Promise<void>((resolve, reject) => {
+    const p = spawn(ffmpeg(), ['-progress', 'pipe:1', '-nostats', ...args])
+    let stderr = ''
+    let killed = false
+    const timer = setTimeout(() => ((killed = true), p.kill('SIGKILL')), timeout)
+    p.stderr.on('data', (d) => (stderr = (stderr + d).slice(-64 * 1024)))
+    p.stdout.on('data', (d) => {
+      const us = [...String(d).matchAll(/out_time_us=(\d+)/g)].at(-1)
+      if (us && seconds > 0) onProgress(Math.min(1, +us[1] / 1e6 / seconds))
+    })
+    p.on('error', (e) => (clearTimeout(timer), reject(Object.assign(e, { stderr }))))
+    // signal without our timeout: the system stopped it, almost always for running out of memory.
+    p.on('close', (code, signal) => (clearTimeout(timer), code === 0 ? resolve() : reject(Object.assign(new Error(`ffmpeg stopped (${signal ?? code})`), { stderr, killed, signal }))))
+  })
+}
 const DAY = 86_400_000
 
 // --- Characters ---

@@ -1,15 +1,18 @@
 import {
-  ArrowLeft, AudioLines, Captions, Copy, Download, FolderOpen, Image as ImageIcon, LoaderCircle, Music, Pause, Play, Plus, Redo2, Scissors, SkipBack, Trash2, TriangleAlert,
-  ArrowDown, ArrowLeftRight, ArrowUp, History, Layers, Maximize2, Mic, RefreshCw, ScanLine, Snowflake, Square, Type, Undo2, Upload, Video, X, ZoomIn, ZoomOut,
+  Activity, ArrowLeft, AudioLines, Captions, Copy, Download, ListOrdered, FolderOpen, Image as ImageIcon, LoaderCircle, Music, Pause, Play, Plus, Redo2, Scissors, SkipBack, Trash2, TriangleAlert,
+  ArrowDown, ArrowLeftRight, ArrowUp, History, Minimize2, PanelLeft, Layers, Maximize2, Mic, RefreshCw, ScanLine, Snowflake, Square, Type, Undo2, Upload, Video, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { audible, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, toFrame, toggleKey, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd } from '../../shared/timeline'
+import { audible, chapters, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, toFrame, toggleKey, toSrt, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd } from '../../shared/timeline'
+import { LOOK_KEYS, lookOf } from '../../shared/grade'
 import { timing } from '../../shared/timing'
 import { adVersions } from '../../shared/ads'
 import type { Aspect, Attachment, EditProject, Episode, ExportRecord, Item, KeyProp, Look, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
 import { isAudio, isVideo } from './Create'
-import { api, errMsg, mediaUrl, toAttachments } from './lib'
+import { api, errMsg, load, mediaUrl, save, toAttachments } from './lib'
+import { ColourWheel, CurveBox, LookPicker } from './Grading'
 import { Player } from './Player'
+import { Scopes, type ScopeSource } from './Scopes'
 import { allTasks, clipOf, fileOf, getSnapshot, loadAll, synced, type Tasks, updateSeries } from './seriesStore'
 import { pngBytes, textImage } from './textImage'
 import { clipName, LABEL, TimelineView, zoomTo } from './TimelineView'
@@ -37,7 +40,7 @@ const tracksFor = (): Track[] => [
   { id: crypto.randomUUID(), kind: 'text', name: 'Text' },
   { id: crypto.randomUUID(), kind: 'audio', name: 'Audio 1' },
 ]
-const newProject = (title: string, aspect: Aspect): EditProject =>
+export const newProject = (title: string, aspect: Aspect): EditProject =>
   ({ id: crypto.randomUUID(), version: EDIT_VERSION, title, aspect, fps: 30, tracks: tracksFor(), items: [], imports: [], exports: [], createdAt: Date.now() })
 
 // An episode as an editing project: its scene videos on the video track (as long as their dialogue), each voice line on
@@ -109,9 +112,49 @@ export async function buildEpisodeProject(s: Series, ep: Episode, t: Tasks, scen
   return layout(p)
 }
 
+// Word-by-word captions from whatever speaks on the timeline (voices, voice-overs, clips with their sound on; music is
+// skipped): kie transcribes it with a time for every word, words are grouped three at a time, and the word being said
+// lights up. captionChunks finds the groups; putCaptions replaces the Captions track's items with them.
+type Spoken = { text: string; start: number; end: number; from?: number }
+export async function captionChunks(p: EditProject): Promise<Spoken[][]> {
+  const music = (it: Item) => /music/i.test(`${it.label} ${p.tracks.find((t) => t.id === it.track)?.name ?? ''}`)
+  const sources = p.items.filter((it) => it.ref && audible(p, it.track) && ((it.media === 'audio' && !music(it)) || (it.media === 'video' && it.sound && !it.reverse)))
+  if (!sources.length) throw new Error('Nothing on the timeline speaks: add a voice-over, or turn a clip’s sound on, then try again.')
+  const words: Spoken[] = []
+  for (const [n, it] of sources.entries()) {
+    const sp = it.speed ?? 1
+    const end = it.start + itemLength(it)
+    for (const w of await api.wordsIn(it.ref!, it.in ?? 0, it.out ?? 0)) {
+      const start = it.start + w.start / sp
+      if (start < end) words.push({ text: w.text, start, end: Math.min(end, it.start + w.end / sp), from: n })
+    }
+  }
+  if (!words.length) throw new Error('No speech was found in the voices or clips on the timeline.')
+  words.sort((a, b) => a.start - b.start)
+  const chunks: Spoken[][] = []
+  for (const w of words) {
+    const c = chunks.at(-1)
+    if (c && c.length < 3 && c.at(-1)!.from === w.from && w.start - c.at(-1)!.end < 0.5 && !/[.!?]$/.test(c.at(-1)!.text)) c.push(w)
+    else chunks.push([w])
+  }
+  return chunks
+}
+export function putCaptions(x: EditProject, chunks: Spoken[][]) {
+  let tr = x.tracks.find((t) => t.kind === 'text' && t.name === 'Captions')
+  if (!tr) x.tracks.splice(1, 0, (tr = { id: crypto.randomUUID(), kind: 'text', name: 'Captions' }))
+  x.items = x.items.filter((it) => it.track !== tr!.id)
+  // One caption per group of words, holding each word's time from the caption's start.
+  for (const [i, c] of chunks.entries()) {
+    const at = c[0].start
+    const until = Math.min(c.at(-1)!.end + 0.15, chunks[i + 1]?.[0].start ?? Infinity)
+    const words = c.map((w) => ({ text: w.text, start: +(w.start - at).toFixed(3), end: +(w.end - at).toFixed(3) }))
+    x.items.push({ id: crypto.randomUUID(), track: tr!.id, start: +at.toFixed(3), label: 'Caption', text: c.map((q) => q.text).join(' '), style: 'caption',
+      words, y: 0.68, size: 1.1, duration: +Math.max(0.12, until - at).toFixed(3) })
+  }
+}
+
 // A project as ffmpeg gets it: text drawn to full-frame PNGs; hidden tracks left out, sound only where it's heard (mute and
 // solo), at its track's volume; overlays and texts with their track's place in the list, so they're drawn in that order.
-const lookOf = (it: Item): Look | undefined => (it.bright || it.warm || (it.contrast ?? 1) !== 1 || (it.sat ?? 1) !== 1 ? { bright: it.bright, contrast: it.contrast, sat: it.sat, warm: it.warm } : undefined)
 export async function toProjectRender(p: EditProject, opts: Pick<ProjectRender, 'quality' | 'range'> = {}): Promise<ProjectRender> {
   const shownOn = (kind: Track['kind']) => new Set(p.tracks.filter((t) => t.kind === kind && !t.hidden && t.id !== MAIN).map((t) => t.id))
   const [textTracks, overlayTracks] = [shownOn('text'), shownOn('video')]
@@ -186,7 +229,7 @@ export function StudioView({ header, openId, onOpen }: { header: HeaderProps; op
   const refresh = useCallback(() => void api.edits().then(setProjects), [])
   useEffect(refresh, [openId])
   const open = projects?.find((p) => p.id === openId)
-  if (open) return <ProjectEditor key={open.id} initial={open} onBack={() => (onOpen(undefined), refresh())} />
+  if (open) return <ProjectEditor key={open.id} header={header} initial={open} onBack={() => (onOpen(undefined), refresh())} />
   return <ProjectList header={header} projects={projects ?? []} onOpen={onOpen} refresh={refresh} />
 }
 
@@ -248,7 +291,7 @@ function ProjectList({ header, projects, onOpen, refresh }: { header: HeaderProp
   )
 }
 
-function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () => void }) {
+function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initial: EditProject; onBack: () => void }) {
   const [p, setP] = useState(() => layout(initial))
   const current = useRef(p)
   current.current = p
@@ -270,6 +313,9 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
   const [rec, setRec] = useState<{ stop: () => void; since: number } | null>(null)
   const [, tick] = useState(0)
   const [exportPanel, setExportPanel] = useState(false)
+  // YouTube extras, for the part being exported (or all of it).
+  const [copied, setCopied] = useState(false)
+  useEffect(() => setCopied(false), [exportPanel])
   const exportBox = useRef<HTMLDivElement>(null)
   // The export panel closes on a click anywhere else (and on Escape).
   useEffect(() => {
@@ -282,12 +328,21 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
   // The part to export (I and O) is kept with the edit.
   const part = p.range ?? null
   const setPart = (r: [number, number] | null) => change((x) => void (r ? (x.range = r) : delete x.range), false)
+  const [srt, marks] = exportPanel ? [toSrt(p, part ?? undefined), chapters(p, part ?? undefined)] : ['', { text: '' }]
   const [pps, setPps] = useState(60)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [exported, setExported] = useState<string | null>(null)
+  // The export running now: file i of n, and how far that file is (0-1).
+  const [progress, setProgress] = useState<{ i: number; n: number; done: number } | null>(null)
+  useEffect(() => api.onRenderProgress((done) => setProgress((x) => x && { ...x, done })), [])
+  const step = (i: number, n: number) => setProgress({ i, n, done: 0 })
+  const exporting = busy === 'export' || busy === 'hooks' || busy === 'texts'
+  useEffect(() => void (exporting || setProgress(null)), [exporting])
   const [guides, setGuides] = useState(false)
+  const [scopes, setScopes] = useState(() => load('scopes', false))
+  const scopeSource = useRef<ScopeSource['current']>(null)
   const [history, setHistory] = useState(false)
   // An episode or ad's edit is made once; if its clips change afterwards (redrawn, animated again), offer to rebuild it.
   const [fresh, setFresh] = useState<EditProject | null>(null)
@@ -405,6 +460,19 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
     change((x) => removeItems(x, ids))
     select(null)
   }
+  // A clip's grade, copied (kept between edits and restarts) and pasted onto every picked video or picture.
+  const [grade, setGrade] = useState(() => load<Look | null>('gradeClipboard', null))
+  const pictures = chosen.filter((id) => { const it = p.items.find((x) => x.id === id); return it?.media === 'video' || it?.media === 'image' })
+  const copyGrade = () => {
+    if (selected?.media !== 'video' && selected?.media !== 'image') return
+    const g = lookOf(selected) ?? {}
+    setGrade(g)
+    save('gradeClipboard', g)
+  }
+  const pasteGrade = () => {
+    if (!grade || !pictures.length) return
+    change((x) => x.items.filter((it) => pictures.includes(it.id)).forEach((it) => LOOK_KEYS.forEach((k) => (grade[k] === undefined ? delete it[k] : ((it as Record<string, unknown>)[k] = structuredClone(grade[k]))))))
+  }
   // Copy, paste (at the playhead) and duplicate (right after). Video-track clips are inserted where they land.
   const copy = () => {
     const items = structuredClone(p.items.filter((it) => chosen.includes(it.id)))
@@ -515,7 +583,11 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
     if (!x.markers.length) delete x.markers
   })
   const fit = () => setPps(zoomTo((timeline.current!.clientWidth - LABEL - 24) / Math.max(1, duration(p))))
-  const fullScreen = () => (document.fullscreenElement ? document.exitFullscreen() : stage.current!.requestFullscreen()).catch(() => {})
+  // Full screen: the preview fills the window and the window goes full screen (the web full-screen API never answers in
+  // this app). Esc, the button or ⇧⌘F again bring it back.
+  const [big, setBig] = useState(false)
+  const fullScreen = () => (void api.setFullScreen(!big), setBig(!big))
+  useEffect(() => () => void api.setFullScreen(false), [])
   const shuttle = (dir: number) => (setRate((r) => (playing && Math.sign(r) === dir ? Math.max(-4, Math.min(4, r * 2)) : dir)), setPlaying(true))
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -524,9 +596,12 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
       const k = e.key.toLowerCase()
       if (/TEXTAREA|SELECT/.test(el.tagName) || (el.tagName === 'INPUT' && (el.type !== 'range' || /^(arrow|home|end|page)/.test(k)))) return
       if (k === 'escape' && exportPanel) return setExportPanel(false)
+      if (k === 'escape' && big) return fullScreen()
       const arrow = k === 'arrowleft' ? -1 : k === 'arrowright' ? 1 : 0
       const stop = () => e.preventDefault()
       if (e.metaKey) {
+        if (e.altKey && e.code === 'KeyC') return stop(), copyGrade()
+        if (e.altKey && e.code === 'KeyV') return stop(), pasteGrade()
         if (k === 'z') return stop(), e.shiftKey ? redo() : undo()
         if (k === 'c') return copy()
         if (k === 'x') return stop(), copy(), remove()
@@ -618,8 +693,9 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
   }
   function addText(text = 'Your text', at = time, len = 3, style: Item['style'] = 'caption') {
     const id = crypto.randomUUID()
+    const on = [selTrack, p.items.find((x) => x.id === sel)?.track]
     change((x) => {
-      let tr = x.tracks.find((t) => t.kind === 'text')
+      let tr = on.map((t) => x.tracks.find((y) => y.id === t && y.kind === 'text')).find(Boolean) ?? x.tracks.find((t) => t.kind === 'text')
       if (!tr) x.tracks.splice(1, 0, (tr = { id: crypto.randomUUID(), kind: 'text', name: 'Text' }))
       x.items.push({ id, track: tr.id, start: +at.toFixed(3), label: 'Text', text, style, position: style === 'title' ? 'middle' : 'bottom', duration: len })
     })
@@ -638,45 +714,12 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
     })
   }
 
-  // Word-by-word captions from whatever speaks on the timeline (voices, voice-overs, clips with their sound on; music is
-  // skipped): kie transcribes it with a time for every word, words are grouped three at a time, and the word being said
-  // lights up.
   async function autoCaptions() {
     setBusy('captions')
     setError('')
     try {
-      const music = (it: Item) => /music/i.test(`${it.label} ${p.tracks.find((t) => t.id === it.track)?.name ?? ''}`)
-      const sources = p.items.filter((it) => it.ref && audible(p, it.track) && ((it.media === 'audio' && !music(it)) || (it.media === 'video' && it.sound && !it.reverse)))
-      if (!sources.length) throw new Error('Nothing on the timeline speaks: add a voice-over, or turn a clip’s sound on, then try again.')
-      const words: { text: string; start: number; end: number }[] = []
-      for (const it of sources) {
-        const sp = it.speed ?? 1
-        const end = it.start + itemLength(it)
-        for (const w of await api.wordsIn(it.ref!, it.in ?? 0, it.out ?? 0)) {
-          const start = it.start + w.start / sp
-          if (start < end) words.push({ text: w.text, start, end: Math.min(end, it.start + w.end / sp) })
-        }
-      }
-      if (!words.length) throw new Error('No speech was found in the voices or clips on the timeline.')
-      words.sort((a, b) => a.start - b.start)
-      const chunks: (typeof words)[] = []
-      for (const w of words) {
-        const c = chunks.at(-1)
-        if (c && c.length < 3 && w.start - c.at(-1)!.end < 0.5 && !/[.!?]$/.test(c.at(-1)!.text)) c.push(w)
-        else chunks.push([w])
-      }
-      change((x) => {
-        let tr = x.tracks.find((t) => t.kind === 'text' && t.name === 'Captions')
-        if (!tr) x.tracks.splice(1, 0, (tr = { id: crypto.randomUUID(), kind: 'text', name: 'Captions' }))
-        x.items = x.items.filter((it) => it.track !== tr!.id)
-        // One caption per group of words, holding each word's time from the caption's start.
-        for (const c of chunks) {
-          const at = c[0].start
-          const words = c.map((w) => ({ text: w.text, start: +(w.start - at).toFixed(3), end: +(w.end - at).toFixed(3) }))
-          x.items.push({ id: crypto.randomUUID(), track: tr!.id, start: +at.toFixed(3), label: 'Caption', text: c.map((q) => q.text).join(' '), style: 'caption',
-            words, y: 0.68, size: 1.1, duration: +Math.max(0.12, c.at(-1)!.end + 0.15 - at).toFixed(3) })
-        }
-      })
+      const chunks = await captionChunks(p)
+      change((x) => putCaptions(x, chunks))
     } catch (e) {
       setError(errMsg(e))
     } finally {
@@ -696,6 +739,7 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
     setPlaying(false)
     setExportPanel(false)
     try {
+      step(0, 1)
       const file = await api.renderEdit(await toProjectRender(p, { quality, range: part ?? undefined }))
       logExport([file], part ? 'part' : 'video')
       // An episode's edit becomes the episode's cut (the earlier cut is kept in its list).
@@ -747,7 +791,10 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
       const mine = versions.map((v) => v.scenes[0]).find((h) => onTrack.has(clipOf(t, h)))
       if (!mine) throw new Error('This edit no longer has any of the ad’s hook clips, so the hooks can’t be swapped. Rebuild it from the latest first.')
       const files: string[] = []
-      for (const v of versions) files.push(await api.renderEdit(await toProjectRender(v.scenes[0].id === mine.id ? p : withHook(p, mine, v.scenes[0], t), { quality })))
+      for (const [i, v] of versions.entries()) {
+        step(i, versions.length)
+        files.push(await api.renderEdit(await toProjectRender(v.scenes[0].id === mine.id ? p : withHook(p, mine, v.scenes[0], t), { quality })))
+      }
       logExport(files, 'hook')
       await updateSeries(s.id, (x) => {
         const e = x.episodes.find((y) => y.id === ep.id)
@@ -783,7 +830,10 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
     setExportPanel(false)
     try {
       const files: string[] = []
-      for (const line of textVersions) files.push(await api.renderEdit(await toProjectRender(withLine(p, line), { quality, range: part ?? undefined })))
+      for (const [i, line] of textVersions.entries()) {
+        step(i, textVersions.length)
+        files.push(await api.renderEdit(await toProjectRender(withLine(p, line), { quality, range: part ?? undefined })))
+      }
       logExport(files, 'text')
       setExported(files[0])
     } catch (e) {
@@ -803,7 +853,9 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
 
   return (
     <div className="flex h-full flex-col">
-      <div className="drag flex h-14 shrink-0 items-center gap-2 px-4">
+      {/* With the sidebar hidden, room for the window's buttons and a way to bring the sidebar back, as on other screens. */}
+      <div className="drag flex h-14 shrink-0 items-center gap-2 pr-4" style={{ paddingLeft: header.collapsed ? 84 : 16 }}>
+        {header.collapsed && <IconButton title="Show sidebar" onClick={header.onExpand}><PanelLeft size={17} /></IconButton>}
         <IconButton title="All edits" onClick={onBack}><ArrowLeft size={16} /></IconButton>
         <input aria-label="Title" value={p.title} onChange={(e) => change((x) => void (x.title = e.target.value), false)} className="min-w-0 max-w-80 flex-1 bg-transparent font-medium" />
         <SelectChip title="Shape" label={p.aspect} value={p.aspect} onChange={(v) => change((x) => void (x.aspect = v as Aspect))}
@@ -821,8 +873,16 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
           </div>
           <div ref={exportBox} className="relative">
             <button type="button" disabled={!!busy || !p.items.some((it) => it.track === MAIN)} onClick={() => setExportPanel(!exportPanel)} aria-expanded={exportPanel}
-              className="inline-flex h-9 items-center gap-2 rounded-full bg-inverse px-4 font-medium text-on-inverse disabled:opacity-35">
-              {busy === 'export' || busy === 'hooks' || busy === 'texts' ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />} {busy === 'hooks' ? 'Exporting hooks…' : busy === 'texts' ? 'Exporting text versions…' : 'Export'}
+              className="relative inline-flex h-9 items-center gap-2 overflow-hidden rounded-full bg-inverse px-4 font-medium text-on-inverse tabular-nums disabled:opacity-35">
+              {exporting ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />}
+              {busy === 'hooks' ? 'Exporting hooks' : busy === 'texts' ? 'Exporting text versions' : busy === 'export' ? 'Exporting' : 'Export'}
+              {exporting && progress && <>
+                {progress.n > 1 && <span className="opacity-70">{progress.i + 1}/{progress.n}</span>} {Math.round(((progress.i + progress.done) / progress.n) * 100)}%
+                <span role="progressbar" aria-label="Export progress" aria-valuenow={Math.round(((progress.i + progress.done) / progress.n) * 100)} aria-valuemin={0} aria-valuemax={100}
+                  className="absolute inset-x-0 bottom-0 h-[3px] bg-on-inverse/20">
+                  <span className="block h-full bg-on-inverse transition-[width] duration-500 ease-linear" style={{ width: `${((progress.i + progress.done) / progress.n) * 100}%` }} />
+                </span>
+              </>}
             </button>
             {exportPanel && (
               <div className="no-drag absolute top-11 right-0 z-40 flex w-80 flex-col gap-3 rounded-xl border border-line bg-surface p-3 text-[13px] shadow-lg">
@@ -849,6 +909,18 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
                   <button type="button" onClick={exportHooks} title="This edit once per hook: each other hook's clip, text and voices go into the first slot; everything after stays as you edited it"
                     className={`${chip(false)} inline-flex items-center justify-center gap-1.5`}><Layers size={13} /> Export all {hooks} hooks</button>
                 )}
+                <div className="flex flex-col gap-1.5 border-t border-line pt-3">
+                  <span className="text-xs text-muted">For YouTube{part ? ', timed to this part' : ''}</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button type="button" disabled={!srt} onClick={() => void api.saveText(`${p.title || 'Captions'}.srt`, srt)}
+                      title={srt ? 'Your captions as a file to upload to YouTube (Subtitles). To leave them out of the video itself, hide the Captions track before exporting.' : 'No captions yet: add them with Captions first'}
+                      className={`${chip(false)} inline-flex items-center gap-1.5 disabled:opacity-40`}><Captions size={13} /> Captions file (.srt)</button>
+                    <button type="button" onClick={() => void navigator.clipboard.writeText(marks.text).then(() => setCopied(true))}
+                      title={`Copies chapter lines for the description, one per marker (M). Rename them after pasting.\n\n${marks.text}`}
+                      className={`${chip(false)} inline-flex items-center gap-1.5`}><ListOrdered size={13} /> {copied ? 'Chapters copied' : 'Copy chapters'}</button>
+                  </div>
+                  {marks.problem && <span className="text-xs text-muted">{marks.problem}</span>}
+                </div>
                 <div className="flex flex-col gap-1.5 border-t border-line pt-3">
                   <span className="text-xs text-muted">Text versions: this video with other hook lines, one post each</span>
                   <textarea aria-label="Text versions" rows={4} value={lines} onChange={(e) => setLines(e.target.value)} placeholder="One hook line per version"
@@ -893,8 +965,12 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
       <div className="flex min-h-0 flex-[3] gap-3 px-4">
         <Bin p={p} onAdd={(m) => void add(m)} onImport={(a) => change((x) => void x.imports.push(...a.filter((i) => !x.imports.some((y) => y.file === i.file))))} />
         <div className="flex min-w-0 flex-1 flex-col items-center gap-2">
-          <div ref={stage} className="flex min-h-0 w-full flex-1 items-center justify-center [&:fullscreen]:bg-black">
-            <Player p={p} time={time} playing={playing} rate={rate} onTime={setTime} onEnd={() => setPlaying(false)} guides={guides} selected={selected} onPlace={place} />
+          <div className="flex min-h-0 w-full flex-1 gap-3">
+          <div ref={stage} className={`flex items-center justify-center [container-type:size] ${big ? 'fixed inset-0 z-[100] bg-black p-4' : 'min-h-0 min-w-0 flex-1'}`}>
+            {big && <IconButton title="Exit full screen (Esc)" className="absolute top-4 right-4 z-10 bg-black/50 text-white" onClick={fullScreen}><Minimize2 size={15} /></IconButton>}
+            <Player p={p} time={time} playing={playing} rate={rate} onTime={setTime} onEnd={() => setPlaying(false)} guides={guides} selected={selected} onPlace={place} scopes={scopeSource} />
+          </div>
+          {scopes && !big && <Scopes source={scopeSource} />}
           </div>
           <div className="flex items-center gap-2 text-[13px] text-muted tabular-nums">
             <IconButton title="To the start (Home)" onClick={() => (setPlaying(false), setTime(0))}><SkipBack size={16} /></IconButton>
@@ -903,6 +979,8 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
             </button>
             <span className="w-36">{fmt(time)} / {fmt(total)}{rate !== 1 && playing && ` · ${rate}×`}</span>
             <IconButton title="Full-screen preview (⇧⌘F)" onClick={fullScreen}><Maximize2 size={15} /></IconButton>
+            <button type="button" aria-pressed={scopes} onClick={() => (setScopes(!scopes), save('scopes', !scopes))} title="Waveform, histogram and clipping of the picture at the playhead, for judging exposure and colour"
+              className={`${chip(scopes)} inline-flex items-center gap-1.5`}><Activity size={13} /> Scopes</button>
             {p.aspect === '9:16' && (
               <button type="button" aria-pressed={guides} onClick={() => setGuides(!guides)} title="Shades what the buttons, top bar and caption cover on TikTok, Reels and Shorts (not exported)"
                 className={`${chip(guides)} inline-flex items-center gap-1.5`}><ScanLine size={13} /> Safe zones</button>
@@ -910,7 +988,7 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
           </div>
         </div>
         <aside className="w-80 shrink-0 overflow-y-auto">
-          {selected ? <Inspector it={selected} p={p} time={time} say={setError} onExtract={() => void extract(selected)} change={(fn, key) => change((x) => fn(x.items.find((y) => y.id === selected.id)!), true, key && `${selected.id}:${key}`)} changeAll={(fn) => change(fn)} />
+          {selected ? <Inspector it={selected} p={p} time={time} say={setError} grade={{ copied: !!grade, targets: pictures.length, copy: copyGrade, paste: pasteGrade }} onExtract={() => void extract(selected)} change={(fn, key) => change((x) => fn(x.items.find((y) => y.id === selected.id)!), true, key && `${selected.id}:${key}`)} changeAll={(fn) => change(fn)} />
             : selTrack && p.tracks.some((t) => t.id === selTrack) ? <TrackPanel p={p} id={selTrack} change={change} onClose={() => setSelTrack(null)} />
             : <Tips />}
         </aside>
@@ -930,6 +1008,9 @@ function ProjectEditor({ initial, onBack }: { initial: EditProject; onBack: () =
           <button type="button" title="A layer over the video: drag pictures or clips onto it (picture in picture, logos, screen recordings)"
             onClick={() => change((x) => void x.tracks.splice(1, 0, { id: crypto.randomUUID(), kind: 'video', name: `Overlay ${x.tracks.filter((t) => t.kind === 'video').length}` }))}
             className={`${chip(false)} inline-flex items-center gap-1.5`}><Layers size={13} /> Overlay track</button>
+          <button type="button" title="Another text layer: select it, then Text adds onto it (texts can also be moved to it under Layout)"
+            onClick={() => { const id = crypto.randomUUID(); change((x) => void x.tracks.splice(1, 0, { id, kind: 'text', name: `Text ${x.tracks.filter((t) => t.kind === 'text').length + 1}` })); setSelTrack(id) }}
+            className={`${chip(false)} inline-flex items-center gap-1.5`}><Type size={13} /> Text track</button>
           <button type="button" title="Another track for music, voices or sounds" onClick={() => change((x) => void x.tracks.push({ id: crypto.randomUUID(), kind: 'audio', name: `Audio ${x.tracks.filter((t) => t.kind === 'audio').length + 1}` }))}
             className={`${chip(false)} inline-flex items-center gap-1.5`}><Plus size={13} /> Audio track</button>
           <div className="ml-auto flex shrink-0 items-center gap-1 text-muted">
@@ -959,6 +1040,25 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
   const [tasks, setTasks] = useState<Task[]>([])
   const picker = useRef<HTMLInputElement>(null)
   useEffect(() => void api.tasks().then((all) => setTasks(all.filter((t) => t.state === 'success' && t.files.length))), [])
+  // Videos come in by path, one at a time (D-Log ones are converted: that takes a while, so it shows); the rest as before.
+  const [importing, setImporting] = useState<{ name: string; done: number } | null>(null)
+  const [importError, setImportError] = useState('')
+  useEffect(() => api.onImportProgress(({ done }) => setImporting((x) => x && { ...x, done })), [])
+  async function importFiles(files: File[]) {
+    setImportError('')
+    const ok = files.filter((f) => ACCEPT_IMPORT.split(',').includes(f.type))
+    const rest = ok.filter((f) => !f.type.startsWith('video/'))
+    if (rest.length) onImport(await toAttachments(rest, ACCEPT_IMPORT))
+    for (const f of ok.filter((x) => x.type.startsWith('video/'))) {
+      setImporting({ name: f.name, done: 0 })
+      try {
+        onImport([await api.importVideo(api.pathOf(f))])
+      } catch (e) {
+        setImportError(errMsg(e))
+      }
+    }
+    setImporting(null)
+  }
   const made: Media[] = tasks.flatMap((t) => t.files.filter((f) => !/-cover\./.test(f)).map((f) => ({ ref: { kind: 'media' as const, file: f }, media: kindOfFile(f), label: t.prompt.slice(0, 60) || t.label })))
   const imported: Media[] = p.imports.map((a) => ({ ref: { kind: a.kind, file: a.file }, media: kindOfFile(a.name), label: a.name }))
   const list = (tab === 'locco' ? made : imported).filter((m) => kind === 'all' || m.media === kind)
@@ -973,11 +1073,19 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
           </button>
         ))}
         <IconButton title="Import files from your Mac" className="ml-auto shrink-0" onClick={() => (setTab('imported'), picker.current?.click())}><Upload size={15} /></IconButton>
-        <input ref={picker} type="file" multiple hidden accept={ACCEPT_IMPORT} onChange={async (e) => {
-          if (e.target.files) onImport(await toAttachments(e.target.files, ACCEPT_IMPORT))
+        <input ref={picker} type="file" multiple hidden accept={ACCEPT_IMPORT} onChange={(e) => {
+          const files = [...(e.target.files ?? [])]
           e.target.value = ''
+          void importFiles(files)
         }} />
       </div>
+      {importing && (
+        <div className="flex flex-col gap-1 text-xs text-muted" role="status">
+          <span className="truncate">{importing.done > 0 ? 'Converting from D-Log' : 'Importing'} {importing.name}… {importing.done > 0 && `${Math.round(importing.done * 100)}%`}</span>
+          <span className="h-[3px] overflow-hidden rounded-full bg-raised"><span className="block h-full bg-fg transition-[width] duration-500 ease-linear" style={{ width: `${importing.done * 100}%` }} /></span>
+        </div>
+      )}
+      {importError && <p className="rounded-lg bg-raised px-2 py-1.5 text-xs text-danger">{importError}</p>}
       {tab === 'sounds' ? <Sounds onAdd={onAdd} /> : <>
       <div className="flex gap-1">
         {(['all', 'video', 'image', 'audio'] as const).map((k) => (
@@ -1202,7 +1310,9 @@ let clipboard: { items: Item[]; tracks: Track[] } = { items: [], tracks: [] }
 
 const RAMPS: [string, number[]][] = [['Slow-mo in the middle', [1, 0.6, 0.3, 0.6, 1]], ['Speeds up', [0.7, 1, 1.4, 2, 2.6]], ['Slows down', [2.6, 2, 1.4, 1, 0.7]]]
 
-function Inspector({ it, p, time, change, changeAll, onExtract, say }: {
+function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
+  // Copying this clip's grade and pasting the copied one onto the picked clips (targets of them).
+  grade: { copied: boolean; targets: number; copy: () => void; paste: () => void }
   it: Item; p: EditProject; time: number; onExtract: () => void; say: (message: string) => void
   change: (fn: (it: Item) => void, key?: string) => void; changeAll: (fn: (p: EditProject) => void) => void
 }) {
@@ -1321,6 +1431,11 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say }: {
           </div>
           </Group>
           <Group on={tab} title="Layout">
+          {p.tracks.filter((t) => t.kind === 'text').length > 1 && <div className={row}><span className={label}>Track</span>
+            <select aria-label="Text track" value={it.track} onChange={(e) => change((x) => void (x.track = e.target.value))} className="h-8 rounded-lg border border-line bg-bg px-1.5 text-[13px]">
+              {p.tracks.filter((t) => t.kind === 'text').map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </div>}
           <div className={row}><span className={label}>Size {pct(it.size ?? 1)}</span>
             <input aria-label="Text size" type="range" min={0.6} max={1.8} step={0.05} value={it.size ?? 1} onChange={(e) => change((x) => void (x.size = +e.target.value), 'size')} className="w-full" />
           </div>
@@ -1480,19 +1595,56 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say }: {
       )}
       {(it.media === 'video' || it.media === 'image') && (
         <Group on={tab} title="Colour">
-        <div className="flex flex-col gap-2">
-          <span className={label}>Colour</span>
-          {([['bright', 'Brightness', -0.3, 0.3, 0], ['contrast', 'Contrast', 0.6, 1.6, 1], ['sat', 'Saturation', 0, 2, 1], ['warm', 'Warmth', -1, 1, 0]] as const).map(([k, l, lo, hi, base]) => (
-            <label key={k} className="flex items-center gap-2 text-xs text-muted">
-              <span className="w-20 shrink-0">{l}</span>
-              <input aria-label={l} type="range" min={lo} max={hi} step={0.01} value={it[k] ?? base} onChange={(e) => change((x) => void (x[k] = +e.target.value), k)} className="min-w-0 flex-1" />
-              <span className="w-10 text-right tabular-nums">{(it[k] ?? base).toFixed(2)}</span>
-            </label>
+        <div className="flex flex-col gap-3">
+          {([
+            ['Light', [['exposure', 'Exposure', -2, 2, 0], ['contrast', 'Contrast', 0.6, 1.6, 1], ['highlights', 'Highlights', -1, 1, 0], ['shadows', 'Shadows', -1, 1, 0], ['bright', 'Brightness', -0.3, 0.3, 0]]],
+            ['White balance', [['warm', 'Temperature', -1, 1, 0], ['tint', 'Tint', -1, 1, 0]]],
+            ['Colour', [['sat', 'Saturation', 0, 2, 1], ['vibrance', 'Vibrance', -1, 1, 0]]],
+          ] as const).map(([group, sliders]) => (
+            <div key={group} className="flex flex-col gap-1.5">
+              <span className={label}>{group}</span>
+              {sliders.map(([k, l, lo, hi, base]) => (
+                <label key={k} className="flex items-center gap-2 text-xs text-muted" title="Double-click to reset">
+                  <span className="w-20 shrink-0">{l}</span>
+                  <input aria-label={l} type="range" min={lo} max={hi} step={0.01} value={it[k] ?? base} onChange={(e) => change((x) => void (x[k] = +e.target.value), k)}
+                    onDoubleClick={() => change((x) => void delete x[k])} className="min-w-0 flex-1" />
+                  <span className="w-10 text-right tabular-nums">{(it[k] ?? base).toFixed(2)}</span>
+                </label>
+              ))}
+            </div>
           ))}
-          <div className="flex gap-1.5">
-            <button type="button" className={chip(false)} title="Gives every clip on the video track this colour, so AI clips match"
-              onClick={() => changeAll((q) => q.items.filter((y) => y.track === MAIN && y.media !== 'audio').forEach((y) => Object.assign(y, { bright: it.bright, contrast: it.contrast, sat: it.sat, warm: it.warm })))}>Apply to all clips</button>
-            <button type="button" className={chip(false)} onClick={() => change((x) => void (delete x.bright, delete x.contrast, delete x.sat, delete x.warm))}>Reset</button>
+          <div className="flex flex-col gap-1.5">
+            <span className={label}>Wheels: push shadows, midtones and highlights toward a colour</span>
+            <div className="flex gap-2">
+              {([['lift', 'Shadows'], ['gamma', 'Midtones'], ['gain', 'Highlights']] as const).map(([k, l]) => (
+                <ColourWheel key={k} label={l} value={it[k]} onChange={(w) => change((x) => void (x[k] = w), k)} />
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className={label}>Curve</span>
+            <CurveBox value={it.curve} onChange={(c) => change((x) => void (x.curve = c), 'curve')} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className={label}>Look: a creative LUT (.cube) on top of the grade</span>
+            <LookPicker value={it.lut} onChange={(f) => change((x) => void (f ? (x.lut = f) : (delete x.lut, delete x.lutMix)))} />
+            {it.lut && (
+              <label className="flex items-center gap-2 text-xs text-muted" title="Double-click for full strength">
+                <span className="w-20 shrink-0">Strength</span>
+                <input aria-label="Look strength" type="range" min={0} max={1} step={0.01} value={it.lutMix ?? 1} onChange={(e) => change((x) => void (x.lutMix = +e.target.value), 'lutMix')}
+                  onDoubleClick={() => change((x) => void delete x.lutMix)} className="min-w-0 flex-1" />
+                <span className="w-10 text-right tabular-nums">{Math.round((it.lutMix ?? 1) * 100)}%</span>
+              </label>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" className={chip(false)} title="Copies this clip's grade, look included (⌥⌘C); it stays copied in other edits too" onClick={grade.copy}>Copy grade</button>
+            <button type="button" className={`${chip(false)} disabled:opacity-40`} disabled={!grade.copied} onClick={grade.paste}
+              title="Puts the copied grade on this clip, or on every picked clip: ⇧-click or ⌘-click clips on the timeline to pick several (⌥⌘V)">
+              Paste grade{grade.targets > 1 ? ` to ${grade.targets} clips` : ''}</button>
+            <button type="button" className={chip(false)} title="Gives every clip on the video track this grade, so clips match"
+              onClick={() => changeAll((q) => q.items.filter((y) => y.track === MAIN && y.media !== 'audio').forEach((y) => LOOK_KEYS.forEach((k) => (it[k] === undefined ? delete y[k] : ((y as Record<string, unknown>)[k] = structuredClone(it[k]))))))}>Apply to all clips</button>
+            <button type="button" className={chip(false)} onClick={() => change((x) => LOOK_KEYS.forEach((k) => delete x[k]))}>Reset</button>
           </div>
         </div>
         </Group>
@@ -1572,7 +1724,7 @@ function Tips() {
   const keys: [string, string][] = [['Space', 'Play / pause'], ['J K L', 'Play backwards, pause, play (again for 2×, 4×)'],
     ['← →', 'One frame back / forward (⇧ one second)'], ['↑ ↓', 'Previous / next cut'], ['Home End', 'To the start / end'],
     ['S or ⌘B', 'Split at the playhead'], ['F', 'Freeze the frame at the playhead for a second'], ['⌫', 'Delete the selected items'],
-    ['⇧ or ⌘ click', 'Select more than one'], ['⌘A', 'Select everything'], ['⌘C ⌘X ⌘V', 'Copy, cut, paste at the playhead (into another edit too)'], ['⌘D', 'Duplicate'],
+    ['⇧ or ⌘ click', 'Select more than one'], ['⌘A', 'Select everything'], ['⌘C ⌘X ⌘V', 'Copy, cut, paste at the playhead (into another edit too)'], ['⌘D', 'Duplicate'], ['⌥⌘C ⌥⌘V', 'Copy a clip’s grade, paste it on the picked clips'],
     ['⌥← ⌥→', 'Nudge the selected text, sound or overlay a frame (⇧ a second)'], ['I O', 'Mark the part to export (⌥X clears)'], ['M', 'Add or remove a marker at the playhead (↑ ↓ stop at markers too)'],
     ['+ − or pinch', 'Zoom the timeline (⌘ scroll too)'], ['⇧Z', 'Fit the whole video'], ['⇧⌘F', 'Full-screen preview'], ['⌘Z ⇧⌘Z', 'Undo / redo']]
   return (

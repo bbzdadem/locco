@@ -1,24 +1,23 @@
-import { useEffect, useRef } from 'react'
+import { cloneElement, useEffect, useRef } from 'react'
 import { audible, duckGain, ducks, itemLength, litWord, MAIN, motionAt, speechSpans, trackVolume, valueAt, videoEnd, ZOOM_IN } from '../../shared/timeline'
+import { lookOf } from '../../shared/grade'
 import type { EditProject, Item } from '../../shared/types'
+import { GradeCanvas } from './GradeCanvas'
+import type { ScopeSource } from './Scopes'
 import { mediaUrl } from './lib'
 import { textCentre, textImage } from './textImage'
 
-// A picture's colour in CSS, close to the export's (eq brightness, contrast, saturation; warmth as a colour temperature).
-export const lookCss = (it: Item) => {
-  const w = it.warm ?? 0
-  const f = [it.bright && `brightness(${1 + it.bright * 1.5})`, (it.contrast ?? 1) !== 1 && `contrast(${it.contrast})`, (it.sat ?? 1) !== 1 && `saturate(${it.sat})`,
-    w > 0 && `sepia(${w * 0.3})`, w < 0 && `hue-rotate(${w * 12}deg) saturate(${1 + w * 0.15})`].filter(Boolean)
-  return f.length ? f.join(' ') : undefined
-}
+
 
 // Live preview of a project: the main track's clips (moving and cutting as they will in the export), overlays, the text
 // on top and every audio item, all following one clock. Clips around the playhead stay loaded, so cuts play without a gap.
 // The selected text or overlay can be dragged into place; safe-zone guides show what TikTok's buttons and caption cover.
 // rate is the shuttle speed (J/K/L): 2 and 4 play faster; below 0 plays backwards, silent, frame by frame.
-export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, selected, onPlace }: {
+export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, selected, onPlace, scopes }: {
   p: EditProject; time: number; playing: boolean; rate?: number; onTime: (t: number) => void; onEnd: () => void
   guides?: boolean; selected?: Item; onPlace?: (x: number, y: number, done: boolean) => void
+  // Filled in with what shows the clip at the playhead (its graded canvas, or the video or picture), for the scopes.
+  scopes?: ScopeSource
 }) {
   const els = useRef(new Map<string, HTMLMediaElement>())
   const frame = useRef<HTMLDivElement>(null)
@@ -101,6 +100,17 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
   const overlays = p.items.filter((it) => kindOf(it) === 'video' && it.track !== MAIN && it.ref && shownTrack(it))
   const audio = p.items.filter((it) => it.media === 'audio' && it.ref)
   const register = (it: Item, as = '') => (el: HTMLMediaElement | null) => void (el ? els.current.set(it.id + as, el) : els.current.delete(it.id + as))
+  const imgs = useRef(new Map<string, HTMLImageElement>())
+  const keep = (key: string) => (el: HTMLImageElement | null) => void (el ? imgs.current.set(key, el) : imgs.current.delete(key))
+  const graded = useRef(new Map<string, HTMLCanvasElement>())
+  // A graded picture: its source stays (invisible, still playing) and a canvas in the same place shows it graded.
+  const withGrade = (it: Item, key: string, el: React.ReactElement<{ style?: React.CSSProperties; className?: string }>) => {
+    const look = lookOf(it)
+    if (!look) return el
+    const { style, className } = el.props
+    const source = () => (it.media === 'image' ? imgs.current.get(key) : (els.current.get(key) as HTMLVideoElement | undefined))
+    return [cloneElement(el, { style: { ...style, opacity: 0 } }), <GradeCanvas key={`${key}#grade`} look={look} source={source} onCanvas={(c) => void (c ? graded.current.set(key, c) : graded.current.delete(key))} style={style} className={className} />]
+  }
 
   // A main clip's framing at this moment: its zoom and reframe, its movement, and a zoom transition settling in.
   const frameStyle = (it: Item) => {
@@ -113,11 +123,12 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
     const whole = it.fit === 'fit' || it.fit === 'blur'
     return {
       objectFit: whole ? 'contain' : 'cover', objectPosition: whole ? '50% 50%' : `${((it.pan ?? 0) + 1) * 50}% ${((it.tilt ?? 0) + 1) * 50}%`,
-      transform: `scale(${it.keys?.zoom?.length ? 1 : it.zoom ?? 1}) translateX(${(0.5 - m.x) * (s - 1) * 100}%) scale(${s})${it.flip ? ' scaleX(-1)' : ''}`, filter: lookCss(it),
+      transform: `scale(${it.keys?.zoom?.length ? 1 : it.zoom ?? 1}) translateX(${(0.5 - m.x) * (s - 1) * 100}%) scale(${s})${it.flip ? ' scaleX(-1)' : ''}`,
     } as const
   }
   // A dip through black or white around a cut: the clip fades in from it, the clip before fades out to it.
   const cur = main[shown]
+  if (scopes) scopes.current = () => cur && (graded.current.get(cur.id) ?? (cur.media === 'image' ? imgs.current.get(cur.id) : (els.current.get(cur.id) as HTMLVideoElement | undefined)))
   const nxt = main[shown + 1]
   const prev = main[shown - 1]
   const dip = (() => {
@@ -151,7 +162,8 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
   }
 
   return (
-    <div ref={frame} className="relative h-full overflow-hidden rounded-lg" style={{ aspectRatio: p.aspect.replace(':', ' / '), background: p.background ?? '#000000' }}>
+    // As large as fits its box both ways, any shape: the box is a size container (container-type: size).
+    <div ref={frame} className="relative shrink-0 overflow-hidden rounded-lg" style={{ aspectRatio: p.aspect.replace(':', ' / '), width: `min(100cqw, 100cqh * ${p.aspect.replace(':', ' / ')})`, background: p.background ?? '#000000' }}>
       {near.map((it) => {
         const hide = it === cur || (it === prev && fading !== null) ? '' : 'opacity-0'
         const alpha = it === cur && fading !== null ? { opacity: fading } : {}
@@ -161,11 +173,11 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
           className: `absolute inset-0 size-full object-cover ${hide}`,
         }
         return it.media === 'image' ? [
-          behind && <img key={`${it.id}#bg`} src={mediaUrl(it.ref!)} alt="" {...behind} style={{ ...behind.style, ...alpha }} />,
-          <img key={it.id} src={mediaUrl(it.ref!)} alt="" style={{ ...frameStyle(it), ...alpha }} className={`absolute inset-0 size-full ${hide}`} />,
+          behind && withGrade(it, `${it.id}#bg`, <img key={`${it.id}#bg`} ref={keep(`${it.id}#bg`)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" alt="" {...behind} style={{ ...behind.style, ...alpha }} />),
+          withGrade(it, it.id, <img key={it.id} ref={keep(it.id)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" alt="" style={{ ...frameStyle(it), ...alpha }} className={`absolute inset-0 size-full ${hide}`} />),
         ] : [
-          behind && <video key={`${it.id}#bg`} ref={register(it, '#bg')} src={mediaUrl(it.ref!)} preload="auto" playsInline muted {...behind} style={{ ...behind.style, ...alpha }} />,
-          <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} preload="auto" playsInline style={{ ...frameStyle(it), ...alpha }} className={`absolute inset-0 size-full ${hide}`} />,
+          behind && withGrade(it, `${it.id}#bg`, <video key={`${it.id}#bg`} ref={register(it, '#bg')} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline muted {...behind} style={{ ...behind.style, ...alpha }} />),
+          withGrade(it, it.id, <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline style={{ ...frameStyle(it), ...alpha }} className={`absolute inset-0 size-full ${hide}`} />),
         ]
       })}
       {dip && <div className="pointer-events-none absolute inset-0" style={{ background: dip.color, opacity: dip.opacity }} />}
@@ -174,7 +186,7 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
         const local = time - it.start
         const k = it.keys
         const style = {
-          left: `${valueAt(k?.x, local, it.x ?? 0.5) * 100}%`, top: `${valueAt(k?.y, local, it.y ?? 0.5) * 100}%`, width: `${(it.scale ?? 0.4) * 100}%`, filter: lookCss(it),
+          left: `${valueAt(k?.x, local, it.x ?? 0.5) * 100}%`, top: `${valueAt(k?.y, local, it.y ?? 0.5) * 100}%`, width: `${(it.scale ?? 0.4) * 100}%`,
           opacity: valueAt(k?.opacity, local, it.opacity ?? 1), zIndex: layer(it),
           transform: `translate(-50%, -50%) rotate(${valueAt(k?.rotate, local, it.rotate ?? 0)}deg)${it.flip ? ' scaleX(-1)' : ''}`,
           // Cropping changes the picture's own shape, so its height follows the cropped part (as in the export).
@@ -182,10 +194,10 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
         } as React.CSSProperties
         const cls = `pointer-events-none absolute h-auto ${at(it) ? '' : 'invisible'}`
         return it.media === 'image'
-          ? <img key={it.id} src={mediaUrl(it.ref!)} alt="" style={style} className={cls} />
-          : <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} preload="auto" playsInline style={style} className={cls} />
+          ? withGrade(it, it.id, <img key={it.id} ref={keep(it.id)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" alt="" style={style} className={cls} />)
+          : withGrade(it, it.id, <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline style={style} className={cls} />)
       })}
-      {audio.map((it) => <audio key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} preload="auto" />)}
+      {audio.map((it) => <audio key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" />)}
       {texts.map((it) => <img key={it.id} src={textImage(it, p.aspect, undefined, it.words && litWord(it.words, time - it.start))} alt={it.text} style={{ ...textStyle(it), zIndex: layer(it) }} className="pointer-events-none absolute inset-0 size-full" />)}
       {guides && p.aspect === '9:16' && (
         // What TikTok, Instagram and Facebook Reels and YouTube Shorts cover, together (Reels covers the most at the bottom).

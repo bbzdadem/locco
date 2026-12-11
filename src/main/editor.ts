@@ -1,15 +1,18 @@
 // The Edit section: editing projects, thumbnails for the timeline, and the ffmpeg export of a whole project.
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { unlink } from 'node:fs/promises'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atempo, DUCK, MOVE, sizeOf, upgrade, ZOOM_IN } from '../shared/timeline'
-import type { EditProject, Key, Keys, Look, ProjectRender, Ref } from '../shared/types'
+import { cubeText, gradeKey, graded, LUT_SIZE } from '../shared/grade'
+import { cubeFor } from './footage'
+import { atempo, batchesOf, DUCK, MOVE, sizeOf, upgrade, ZOOM_IN } from '../shared/timeline'
+import type { EditProject, Key, Keys, Look, ProjectRender, Ref, Transition } from '../shared/types'
 import { db, dirs } from './db'
 import { taskInfo } from './kie'
 import { generate } from './tasks'
 import { pathOf } from './media'
-import { ffmpeg, probe, run, STRIP } from './series'
+import { ffmpeg, probe, run, runProgress, STRIP } from './series'
 
 export const listProjects = () =>
   (db.prepare('SELECT data FROM edits ORDER BY updated_at DESC').all() as { data: string }[]).map((r) => upgrade(JSON.parse(r.data)))
@@ -93,10 +96,15 @@ const even = (n: number) => Math.round(n / 2) * 2
 const f3 = (n: number) => n.toFixed(3)
 
 // A picture's colour: brightness, contrast and saturation with eq, warmth as a colour temperature (6500 K neutral).
-function lookFilter(look?: Look) {
-  if (!look) return ''
-  const eq = [look.bright && `brightness=${f3(look.bright)}`, look.contrast && look.contrast !== 1 && `contrast=${f3(look.contrast)}`, look.sat !== undefined && look.sat !== 1 && `saturation=${f3(look.sat)}`].filter(Boolean)
-  return (eq.length ? `,eq=${eq.join(':')}` : '') + (look.warm ? `,colortemperature=temperature=${Math.round(6500 - 2500 * look.warm)}` : '')
+// A clip's grade: its colour table (shared/grade, the same the preview draws with), written once per grade. The picture
+// goes to 16-bit RGB with the HD (bt709) matrix both ways (ffmpeg's default SD matrix shifted colours) and comes back as
+// full-chroma YUV for the main track, or stays RGB, with its transparency, for an overlay (which goes to RGBA next).
+function lookFilter(look?: Look, rgbOut = false) {
+  if (!graded(look)) return ''
+  const dir = join(tmpdir(), 'locco-looks')
+  const file = join(dir, `${gradeKey(look)}.cube`)
+  if (!existsSync(file)) (mkdirSync(dir, { recursive: true }), writeFileSync(file, cubeText(look, LUT_SIZE, look.lut ? cubeFor(look.lut) : undefined)))
+  return `,scale=in_color_matrix=bt709,format=${rgbOut ? 'gbrap16le' : 'gbrp16le'},lut3d=file='${file.replace(/'/g, "\\\\'")}':interp=trilinear` + (rgbOut ? '' : ',scale=out_color_matrix=bt709,format=yuv444p16le')
 }
 // Lowering music under speech: a volume that follows duckGain() in shared/timeline, as an ffmpeg expression in the
 // item's own time.
@@ -165,11 +173,11 @@ function framing(c: ProjectRender['main'][number], from: string, to: string, W: 
 // Text pictures are made fresh for each render and deleted after it; two renders at once can share one (they're stored by
 // content), so a picture goes only when no render still uses it.
 const textsInUse = new Map<string, number>()
-export async function renderProject(req: ProjectRender): Promise<string> {
+export async function renderProject(req: ProjectRender, onProgress: (done: number) => void = () => {}): Promise<string> {
   const texts = [...new Set(req.texts.map((t) => pathOf(t.ref)))]
   texts.forEach((f) => textsInUse.set(f, (textsInUse.get(f) ?? 0) + 1))
   try {
-    return await renderOnce(req)
+    return await renderOnce(req, onProgress)
   } finally {
     for (const f of texts) {
       const left = (textsInUse.get(f) ?? 1) - 1
@@ -183,7 +191,11 @@ export async function renderProject(req: ProjectRender): Promise<string> {
 // for their length; dips through black or white at cuts; crossfades where clips overlap. Overlays and texts are laid on
 // top in their tracks' order, at their times and places (keyframed where they have keys); every sound is trimmed, sped,
 // faded, balanced, placed and mixed, then evened out to -14 LUFS.
-async function renderOnce(req: ProjectRender): Promise<string> {
+// A long edit's video track is first made in batches (batchesOf in shared/timeline), so ffmpeg never opens more than ~20
+// clips at once.
+// `part` marks one such batch: video track only, kept near-lossless with uncompressed sound, and `after` is the transition
+// into the clip that follows it (for a dip through black or white across the batch's end).
+async function renderOnce(req: ProjectRender, onProgress: (done: number) => void, part?: { after?: Transition }): Promise<string> {
   if (!req.main.length) throw new Error('Put at least one clip on the video track first.')
   const gone = [...req.main, ...req.overlays, ...req.audio].find((x) => !existsSync(pathOf(x.ref)))
   if (gone) throw new Error(`A file this edit uses is missing (${gone.ref.file}); it may have been moved to the Trash. Put it back, or delete the clip marked missing.`)
@@ -198,31 +210,58 @@ async function renderOnce(req: ProjectRender): Promise<string> {
   const info = await Promise.all(req.main.map(probeOf))
   const overlayInfo = await Promise.all(req.overlays.map(probeOf))
   const AF = 'aformat=sample_rates=48000:channel_layouts=stereo'
-  req.main.forEach((c, i) => {
+  let [video, sound] = ['v0', 'a0']
+  const groups = part ? null : batchesOf(req.main)
+  const temps: string[] = []
+  if (groups && groups.length > 1) {
+    // Each batch rendered on its own (60% of the progress bar), then joined as one input; its starts made its own.
+    let done = 0
+    for (const [k, g] of groups.entries()) {
+      const at = g[0].start
+      const len = g.at(-1)!.start + g.at(-1)!.length - at
+      const after = groups[k + 1]?.[0].transition
+      temps.push(join(dirs.media, await renderOnce({ ...req, name: 'part', main: g.map((c) => ({ ...c, start: +(c.start - at).toFixed(3) })), overlays: [], texts: [], audio: [], normalize: false, range: undefined },
+        (f) => onProgress((0.6 * (done + f * len)) / total), { after }).catch(async (e) => (await Promise.all(temps.map((t) => unlink(t).catch(() => {}))), Promise.reject(e)))))
+      done += len
+    }
+    const list = join(dirs.media, `parts-${randomUUID()}.txt`)
+    await writeFile(list, temps.map((t) => `file '${t.replace(/'/g, "'\\''")}'`).join('\n'))
+    temps.push(list)
+    // Opened twice, picture from one and sound from the other: from a single input, loudness evening's ~3 s look-ahead on
+    // the sound froze the picture for the last seconds of each part.
+    args.push('-f', 'concat', '-safe', '0', '-i', list, '-f', 'concat', '-safe', '0', '-i', list)
+    filters.push('[0:v]null[mainv]', '[1:a]anull[maina]')
+    ;[video, sound] = ['mainv', 'maina']
+    n = 2
+  } else req.main.forEach((c, i) => {
     const len = f3(c.length)
+    // A clip's file is opened at its in point (-ss before -i seeks, then decodes to the exact frame) instead of decoded
+    // from the start and thrown away up to it: a cut 12 minutes into a recording used to decode those 12 minutes. Two
+    // decoding threads each: a 4K HEVC decoder holds frames per thread, and measured, 2 kept memory low at little cost.
+    const seek = c.media === 'video' ? f3(c.in) : '0'
     if (c.media === 'image') args.push('-loop', '1', '-t', len, '-i', pathOf(c.ref))
-    else args.push('-i', pathOf(c.ref))
+    else args.push('-threads', '2', '-ss', seek, '-t', f3(c.out - c.in + 0.5), '-i', pathOf(c.ref))
     const playable = c.media === 'image' ? c.length : Math.min(c.length, (c.out - c.in) / c.speed)
     const frame = `fps=${fps},setsar=1` + lookFilter(c.look) + moveFilter(c, playable, W, H, fps) + ',format=yuv420p'
     // A dip through black or white: this clip fades in from it, and the clip before fades out to it.
     const dip = (t?: ProjectRender['main'][number]['transition']) => (t?.type === 'black' || t?.type === 'flash' ? t : undefined)
-    const [into, next] = [dip(c.transition), dip(req.main[i + 1]?.transition)]
+    const [into, next] = [dip(c.transition), dip(i + 1 < req.main.length ? req.main[i + 1].transition : part?.after)]
     const fades = [
       into && `fade=t=in:st=0:d=${f3(into.seconds)}${into.type === 'flash' ? ':color=white' : ''}`,
       next && `fade=t=out:st=${f3(Math.max(0, c.length - next.seconds))}:d=${f3(next.seconds)}${next.type === 'flash' ? ':color=white' : ''}`,
     ].filter(Boolean).map((f) => `,${f}`).join('')
     const back = c.reverse ? ',reverse' : ''
-    if (c.media === 'image') filters.push(framing(c, `${n}:v`, `fr${i}`, W, H, bg), `[fr${i}]${frame},trim=duration=${len},setpts=PTS-STARTPTS${fades}[v${i}]`)
-    else filters.push(`[${n}:v]trim=start=${f3(c.in)}:end=${f3(c.out)},setpts=PTS-STARTPTS${back},setpts=(PTS-STARTPTS)/${c.speed}[src${i}]`, framing(c, `src${i}`, `fr${i}`, W, H, bg),
-      `[fr${i}]${frame},tpad=stop_mode=clone:stop_duration=${f3(c.length + 30)},trim=duration=${len},setpts=PTS-STARTPTS${fades}[v${i}]`)
+    if (c.media === 'image') filters.push(framing(c, `${n}:v`, `fr${i}`, W, H, bg), `[fr${i}]${frame},trim=duration=${len},setpts=PTS-STARTPTS${fades},settb=AVTB[v${i}]`)
+    else filters.push(`[${n}:v]trim=start=0:end=${f3(c.out - c.in)},setpts=PTS-STARTPTS${back},setpts=(PTS-STARTPTS)/${c.speed}[src${i}]`, framing(c, `src${i}`, `fr${i}`, W, H, bg),
+      `[fr${i}]${frame},tpad=stop_mode=clone:stop_duration=${f3(c.length + 30)},trim=duration=${len},setpts=PTS-STARTPTS${fades},settb=AVTB[v${i}]`)
     filters.push(c.media === 'video' && c.sound && info[i].audio
-      ? `[${n}:a]atrim=start=${f3(c.in)}:end=${f3(c.out)},asetpts=PTS-STARTPTS${c.reverse ? ',areverse' : ''},${atempo(c.speed)},${AF}${soundFilter(c, playable)},apad,atrim=0:${len},asetpts=PTS-STARTPTS[a${i}]`
+      ? `[${n}:a]atrim=start=0:end=${f3(c.out - c.in)},asetpts=PTS-STARTPTS${c.reverse ? ',areverse' : ''},${atempo(c.speed)},${AF}${soundFilter(c, playable)},apad,atrim=0:${len},asetpts=PTS-STARTPTS[a${i}]`
       : `anullsrc=r=48000:cl=stereo:d=${len}[a${i}]`)
     n++
   })
   // Joined in order: a crossfade where a clip overlaps the one before (offset is where the overlap starts), a cut elsewhere.
-  let [video, sound] = ['v0', 'a0']
-  req.main.slice(1).forEach((c, k) => {
+  // Every clip ends on the same time base as concat's output (settb=AVTB above): xfade refuses a cut followed by a fade otherwise.
+  if (!temps.length) req.main.slice(1).forEach((c, k) => {
     const i = k + 1
     const before = req.main[k]
     const d = before.start + before.length - c.start
@@ -241,7 +280,7 @@ async function renderOnce(req: ProjectRender): Promise<string> {
       const [o, i] = [l.overlay, l.i]
       const len = f3(o.length)
       if (o.media === 'image') args.push('-loop', '1', '-framerate', String(fps), '-t', len, '-i', pathOf(o.ref))
-      else args.push('-i', pathOf(o.ref))
+      else args.push('-threads', '2', '-ss', f3(o.in), '-t', f3(o.out - o.in + 0.5), '-i', pathOf(o.ref)) // opened at its in point, as main clips
       // Cropped, mirrored and sized, then turned (the corners stay see-through) and faded; turn and fade can follow keys
       // (t is its own seconds here), its place too (t is the video's seconds there). A keyed turn gets a canvas wide enough
       // for any angle.
@@ -254,16 +293,16 @@ async function renderOnce(req: ProjectRender): Promise<string> {
       const rad = f3((o.rotate * Math.PI) / 180)
       const turn = k.rotate?.length ? `,rotate=(${deg})*PI/180:c=black@0:ow=hypot(iw\\,ih):oh=ow` : o.rotate ? `,rotate=${rad}:c=black@0:ow=rotw(${rad}):oh=roth(${rad})` : ''
       const fade = k.opacity?.length ? `,geq=r=r(X\\,Y):g=g(X\\,Y):b=b(X\\,Y):a=alpha(X\\,Y)*(${keyExpr(k.opacity, o.opacity, 'T')})` : o.opacity < 1 ? `,colorchannelmixer=aa=${f3(o.opacity)}` : ''
-      const look = `${crop}${o.flip ? 'hflip,' : ''}${size}${lookFilter(o.look)},format=rgba${fade}${turn}`
+      const look = `${crop}${o.flip ? 'hflip,' : ''}${size}${lookFilter(o.look, true)},format=rgba${fade}${turn}`
       const chain = o.media === 'image' ? look
-        : `trim=start=${f3(o.in)}:end=${f3(o.out)},setpts=(PTS-STARTPTS)/${o.speed},fps=${fps},${look},tpad=stop_mode=clone:stop_duration=${f3(o.length + 30)},trim=duration=${len}`
+        : `trim=start=0:end=${f3(o.out - o.in)},setpts=(PTS-STARTPTS)/${o.speed},fps=${fps},${look},tpad=stop_mode=clone:stop_duration=${f3(o.length + 30)},trim=duration=${len}`
       const T = `(t-${f3(o.start)})`
       filters.push(`[${n}:v]${chain},setpts=PTS-STARTPTS+${f3(o.start)}/TB[ol${i}]`,
         `[${video}][ol${i}]overlay=x=${W}*${keyExpr(k.x, o.x, T)}-overlay_w/2:y=${H}*${keyExpr(k.y, o.y, T)}-overlay_h/2:enable='between(t,${f3(o.start)},${f3(o.start + o.length)})':eof_action=pass[olv${i}]`)
       video = `olv${i}`
       if (o.media === 'video' && o.sound && overlayInfo[i].audio) {
         const ms = Math.max(0, Math.round(o.start * 1000))
-        filters.push(`[${n}:a]atrim=start=${f3(o.in)}:end=${f3(o.out)},asetpts=PTS-STARTPTS,${atempo(o.speed)},${AF}${soundFilter(o, (o.out - o.in) / o.speed)},adelay=${ms}|${ms}[oa${i}]`)
+        filters.push(`[${n}:a]atrim=start=0:end=${f3(o.out - o.in)},asetpts=PTS-STARTPTS,${atempo(o.speed)},${AF}${soundFilter(o, (o.out - o.in) / o.speed)},adelay=${ms}|${ms}[oa${i}]`)
         mix.push(`[oa${i}]`)
       }
       n++
@@ -290,9 +329,18 @@ async function renderOnce(req: ProjectRender): Promise<string> {
     n++
   })
   // Evened out to -14 LUFS (with peaks kept under -1.5 dB), the loudness TikTok, Reels and YouTube play at.
-  const level = req.normalize ? `,loudnorm=I=-14:TP=-1.5:LRA=11,${AF}` : ''
+  // Not over pure silence (no clip with sound, no music or voice): loudnorm turns silence into NaN, which the AAC
+  // encoder refuses, failing the export.
+  const heard = mix.length > 0 || req.main.some((c, i) => c.media === 'video' && c.sound && info[i].audio)
+  const level = req.normalize && heard ? `,loudnorm=I=-14:TP=-1.5:LRA=11,${AF}` : ''
   filters.push(mix.length ? `[${abase}]${mix.join('')}amix=inputs=${mix.length + 1}:duration=first:normalize=0${level}[aout]` : `[${abase}]anull${level}[aout]`)
   const safe = req.name.replace(/[^a-z0-9-]+/gi, '-').slice(0, 60) || 'edit'
+  if (part) {
+    const file = `part-${randomUUID()}.mkv`
+    args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-c:a', 'pcm_s16le', join(dirs.media, file))
+    await runProgress(args, total, onProgress, 45 * 60_000).catch((e) => (unlink(join(dirs.media, file)).catch(() => {}), exportError(e)))
+    return file
+  }
   const file = req.preview ? `preview-${safe}.mp4` : `${safe}-${Date.now()}.mp4`
   // A part: the output starts at its first second and stops at its last.
   const [from, to] = req.range ? [Math.max(0, req.range[0]), Math.min(total, req.range[1])] : [0, total]
@@ -301,22 +349,37 @@ async function renderOnce(req: ProjectRender): Promise<string> {
   args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', '[aout]', ...(from > 0 ? ['-ss', f3(from)] : []), '-to', f3(to),
     '-c:v', 'libx264', '-preset', req.preview ? 'ultrafast' : high ? 'medium' : 'veryfast', '-crf', req.preview ? '28' : high ? '16' : '20',
     '-c:a', 'aac', '-b:a', high ? '256k' : '160k', ...STRIP, '-movflags', '+faststart', join(dirs.media, file))
-  await run(ffmpeg(), args, { maxBuffer: 16 * 1024 * 1024, timeout: 45 * 60_000 }).catch((e) => {
-    if (e.killed) throw new Error('Export stopped: it was still running after 45 minutes. Try a shorter part or the normal quality.')
-    throw new Error(`Export failed: ${String(e.stderr || e.message).trim().split('\n').at(-1)}`)
-  })
+  try {
+    await runProgress(args, to - from, (f) => onProgress(temps.length ? 0.6 + 0.4 * f : f), 45 * 60_000).catch(exportError)
+  } finally {
+    await Promise.all(temps.map((t) => unlink(t).catch(() => {})))
+  }
   return file
 }
+
+function exportError(e: { killed?: boolean; signal?: string; stderr?: string; message?: string }): never {
+  if (e.killed) throw new Error('Export stopped: it was still running after 45 minutes. Try a shorter part or the normal quality.')
+  if (e.signal) throw new Error('Export stopped: the Mac ran out of memory for it. Close other apps and try again, or export at 1080p.')
+  throw new Error(`Export failed: ${String(e.stderr || e.message).trim().split('\n').at(-1)}`)
+}
+
 
 // Words and their times in a stretch of a file (seconds from `from`), for word-by-word captions: the stretch is cut out as
 // a small MP3 and transcribed on kie (Nemotron, with word timestamps). Its end times are close; its start times can be
 // up to half a second early, so a word starts where the one before it ended (and at most 0.6 s before its own end).
-export async function wordsIn(ref: Ref, from: number, to: number): Promise<{ text: string; start: number; end: number }[]> {
+// A file transcribed whole once (the analyze command does this) keeps its words beside it, so captions after that are free.
+// speaker is kie's label for who said it ("0", "1"…), within one transcription. kie takes at most 60 minutes at a time.
+export type Spoken = { text: string; start: number; end: number; speaker?: string }
+export const wordsCache = (ref: Ref) => `${pathOf(ref)}.words.json`
+export async function wordsIn(ref: Ref, from: number, to: number): Promise<Spoken[]> {
+  const cached: Spoken[] | null = await readFile(wordsCache(ref), 'utf8').then(JSON.parse, () => null)
+  if (cached) return cached.filter((w) => w.end > from && w.start < to).map((w) => ({ ...w, start: +Math.max(0, w.start - from).toFixed(3), end: +(Math.min(to, w.end) - from).toFixed(3) }))
   const file = `words-${randomUUID()}.mp3`
   await run(ffmpeg(), ['-y', '-hide_banner', '-loglevel', 'error', '-ss', f3(from), '-t', f3(Math.max(0.3, to - from)), '-i', pathOf(ref), '-vn', '-ac', '1', '-ar', '16000', '-b:a', '64k', join(dirs.media, file)])
   try {
     const [id] = await generate({ modelId: 'transcribe', variant: 'tool', prompt: '', input: { audio_url: { kind: 'media', file }, timestamps: true }, count: 1 })
-    for (let i = 0; i < 160; i++) {
+    // Four minutes, plus about one more for every five minutes of sound.
+    for (let i = 0, tries = 160 + Math.ceil((to - from) / 7.5); i < tries; i++) {
       await new Promise((r) => setTimeout(r, 1500))
       const info = await taskInfo(id)
       if (info.state === 'fail') throw new Error(info.failMsg || 'Transcription failed.')
@@ -329,7 +392,7 @@ export async function wordsIn(ref: Ref, from: number, to: number): Promise<{ tex
         const end = +w.end
         const start = Math.min(end - 0.05, Math.max(+w.start, last, end - 0.6))
         last = end
-        return { text: String(w.word).trim(), start, end }
+        return { text: String(w.word).trim(), start, end, ...(w.speaker != null && { speaker: String(w.speaker) }) }
       })
     }
     throw new Error('Transcription took too long. Try again.')

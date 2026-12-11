@@ -99,7 +99,8 @@ export type GenerateRequest = { modelId: string; variant: Variant; prompt: strin
 
 // agentBudget: the most one agent run may spend, in dollars.
 // elevenVoices: how many voices the saved ElevenLabs key can use (0 when there is no key).
-export type Settings = { hasKey: boolean; keySource: 'saved' | 'env' | null; about: string; model: string; agentBudget: number; hasEleven: boolean; elevenVoices: number; hasClaude: boolean }
+// dlogLut: the name of the D-Log LUT chosen in Settings ('' for none).
+export type Settings = { hasKey: boolean; keySource: 'saved' | 'env' | null; about: string; model: string; agentBudget: number; hasEleven: boolean; elevenVoices: number; hasClaude: boolean; dlogLut: string }
 // Credits spent per day and model. extra = prompt improvements and chat summaries.
 export type UsageRow = { day: string; source: 'chat' | 'media' | 'extra'; model: string; credits: number }
 
@@ -248,15 +249,13 @@ export type Transition = { type: 'fade' | 'black' | 'flash' | 'zoom'; seconds: n
 // it, whole with bars in the project's background colour, or whole over a blurred copy of itself); pan and tilt reframe
 // it (-1…1: left to right, top to bottom) and zoom enlarges it; motion is movement over the clip. On an overlay track:
 // scale is its width (0-1 of the frame), x and y place its centre, rotate turns it (degrees), opacity fades it, crop
-// trims its edges (0-1 of the picture from each side). flip mirrors either. Colour: brightness -0.3…0.3, contrast and
-// saturation around 1, warmth -1 (cool) … 1 (warm).
+// trims its edges (0-1 of the picture from each side). flip mirrors either. Colour is the Look (below).
 export type Fit = 'fill' | 'fit' | 'blur'
 export type Crop = { l: number; t: number; r: number; b: number }
 type PictureFields = {
   fit?: Fit; pan?: number; tilt?: number; zoom?: number; motion?: Motion; transition?: Transition
   scale?: number; x?: number; y?: number; rotate?: number; opacity?: number; crop?: Crop; flip?: boolean
-  bright?: number; contrast?: number; sat?: number; warm?: number
-}
+} & Look
 // Sound settings: balance is left (-1) to right (1); fades are seconds at either end.
 type SoundFields = { volume?: number; fadeIn?: number; fadeOut?: number; balance?: number }
 // in and out are seconds in the source file; source is the file's length. reverse plays it backwards.
@@ -288,7 +287,16 @@ export type AudioItem = Only<AudioFields>
 export type TextItem = Only<TextFields>
 export type Item = VideoItem | ImageItem | AudioItem | TextItem
 export type Motion = 'push-in' | 'pull-out' | 'pan-left' | 'pan-right'
-export type Look = { bright?: number; contrast?: number; sat?: number; warm?: number }
+// A picture's colour grade (shared/grade applies it). Unset is neutral. exposure is in stops (-2…2); brightness -0.3…0.3;
+// contrast and saturation around 1; warmth (temperature), tint, highlights, shadows and vibrance -1…1. The wheels push
+// the shadows (lift), midtones (gamma) and highlights (gain): x, y on the wheel (-1…1, its hue and strength) and l,
+// their brightness (-1…1). curve is points (0-1 in, 0-1 out) of a curve applied to red, green and blue. lut is a creative
+// look (a .cube file in Locco's luts folder) applied last, lutMix how strongly (0-1, default all the way).
+export type Wheel = [x: number, y: number, l: number]
+export type Look = {
+  exposure?: number; warm?: number; tint?: number; bright?: number; contrast?: number; highlights?: number; shadows?: number
+  sat?: number; vibrance?: number; lift?: Wheel; gamma?: Wheel; gain?: Wheel; curve?: [number, number][]; lut?: string; lutMix?: number
+}
 export type Aspect = '9:16' | '4:5' | '1:1' | '16:9'
 // An export: its file, when, and how it was made.
 export type ExportRecord = { file: string; at: number; what?: 'video' | 'part' | 'hook' | 'text'; quality?: 'standard' | 'high'; resolution?: Resolution; fps?: number; range?: [number, number] }

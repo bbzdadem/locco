@@ -264,3 +264,66 @@ export function motionAt(motion: Item['motion'], f: number) {
   const x = motion === 'pan-left' ? 1 - p : motion === 'pan-right' ? p : 0.5
   return { zoom, x }
 }
+
+// Where to split a long recording for transcription (kie takes at most 60 minutes): about every 20 minutes, in the middle
+// of the pause nearest each mark (within 3 minutes), so no word is cut in two. Returns the edges, from 0 to length; the
+// last part may run up to 22 minutes rather than leave a sliver.
+export function transcriptParts(length: number, pauses: number[][], part = 20 * 60): number[] {
+  const cuts = [0]
+  while (length - cuts.at(-1)! > part + 120) {
+    const mark = cuts.at(-1)! + part
+    const near = pauses.map(([a, b]) => (a + b) / 2).filter((m) => Math.abs(m - mark) < 180).sort((a, b) => Math.abs(a - mark) - Math.abs(b - mark))[0]
+    cuts.push(near ?? mark)
+  }
+  return [...cuts, length]
+}
+
+// A long edit's video track in batches of about `size` clips, for export (one ffmpeg decoder per clip: 150 4K clips
+// at once ran a 16 GB Mac out of memory). Measured on 40 cuts of 10-bit HEVC: batches of 10 were fastest (30 s) at the
+// least memory (1.2 GB); 5 was as lean but slower, 20 took 1.7 GB, split only at plain cuts (a crossfade needs both its clips in one
+// batch, so a long run of them makes a bigger batch). Short edits stay one batch.
+// ponytail: a part export still renders every batch; skip batches outside the range if long part exports get slow.
+export function batchesOf<T extends { start: number; length: number; transition?: { type: string } }>(main: T[], size = 10): T[][] {
+  const groups: T[][] = [[]]
+  main.forEach((c, i) => {
+    const g = groups.at(-1)!
+    const before = main[i - 1]
+    const crossfade = c.transition?.type === 'fade' && before && before.start + before.length - c.start > 0.01
+    if (g.length >= size && !crossfade) groups.push([c])
+    else g.push(c)
+  })
+  return groups
+}
+
+// Captions as an .srt file for YouTube: the caption-style texts on shown text tracks, timed within the exported part.
+export function toSrt(p: EditProject, range?: [number, number]): string {
+  const [from, to] = range ?? [0, duration(p)]
+  const shown = new Set(p.tracks.filter((t) => t.kind === 'text' && !t.hidden).map((t) => t.id))
+  const stamp = (t: number) => {
+    const ms = Math.round(Math.max(0, t) * 1000)
+    const [h, m, s] = [Math.floor(ms / 3_600_000), Math.floor(ms / 60_000) % 60, Math.floor(ms / 1000) % 60]
+    return `${[h, m, s].map((x) => String(x).padStart(2, '0')).join(':')},${String(ms % 1000).padStart(3, '0')}`
+  }
+  return p.items
+    .filter((it) => shown.has(it.track) && it.style === 'caption' && it.text?.trim() && it.start < to && it.start + itemLength(it) > from)
+    .sort((a, b) => a.start - b.start)
+    .map((it, i) => `${i + 1}\n${stamp(Math.max(it.start, from) - from)} --> ${stamp(Math.min(it.start + itemLength(it), to) - from)}\n${it.text!.trim()}\n`)
+    .join('\n')
+}
+
+// Markers as YouTube chapter lines for the description. YouTube shows chapters only when the first is at 0:00, there
+// are at least 3, and each lasts 10 seconds or more: the first line is added at 0:00, and `problem` says what's missing.
+export function chapters(p: EditProject, range?: [number, number]): { text: string; problem?: string } {
+  const [from, to] = range ?? [0, duration(p)]
+  const at = [0, ...(p.markers ?? []).filter((m) => m > from + 0.5 && m < to).map((m) => m - from)]
+  const stamp = (t: number) => {
+    const s = Math.floor(t)
+    const [h, m] = [Math.floor(s / 3600), Math.floor(s / 60) % 60]
+    return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(s % 60).padStart(2, '0')}`
+  }
+  const text = at.map((t, i) => `${stamp(t)} ${i ? `Chapter ${i + 1}` : 'Intro'}`).join('\n')
+  const short = at.some((t, i) => (at[i + 1] ?? to - from) - t < 10)
+  const problem = at.length < 3 ? 'YouTube needs at least 3 chapters: add markers (M) where each part starts.'
+    : short ? 'YouTube needs every chapter to last at least 10 seconds: move or remove the markers that are too close.' : undefined
+  return { text, ...(problem && { problem }) }
+}

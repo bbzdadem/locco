@@ -22,6 +22,9 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false)
   const [lowBalance, setLowBalance] = useState(() => load('lowBalance', 100))
   const [collapsed, setCollapsed] = useState(() => load('sidebarCollapsed', false))
+  // The edit that was open, so Edit in the sidebar goes back to it rather than to the list.
+  const [lastEdit, setLastEdit] = useState<string | undefined>(() => load<string | undefined>('lastEdit', undefined) ?? undefined)
+  const openEdit = (id?: string) => (setLastEdit(id), save('lastEdit', id ?? null), setView({ kind: 'edit', id }))
 
   const refreshChats = useCallback(() => void api.chats().then(setChats), [])
   const refreshProjects = useCallback(() => void api.projects().then(setProjects), [])
@@ -71,7 +74,7 @@ export default function App() {
           adsActive={view.kind === 'ads'}
           onAds={() => setView({ kind: 'ads' })}
           editActive={view.kind === 'edit'}
-          onEdit={() => setView({ kind: 'edit' })}
+          onEdit={() => (view.kind === 'edit' ? openEdit(undefined) : setView({ kind: 'edit', id: lastEdit }))}
           credits={credits}
           lowBalance={lowBalance}
           onSelect={(id) => setView({ kind: 'chat', id })}
@@ -99,9 +102,9 @@ export default function App() {
             onChanged={() => (refreshChats(), refreshCredits())}
           />
         ) : view.kind === 'series' || view.kind === 'ads' ? (
-          <SeriesView key={view.kind} ads={view.kind === 'ads'} header={header} onChanged={refreshCredits} onOpenEdit={(id) => setView({ kind: 'edit', id })} />
+          <SeriesView key={view.kind} ads={view.kind === 'ads'} header={header} onChanged={refreshCredits} onOpenEdit={openEdit} />
         ) : view.kind === 'edit' ? (
-          <StudioView header={header} openId={view.id} onOpen={(id) => setView({ kind: 'edit', id })} />
+          <StudioView header={header} openId={view.id} onOpen={openEdit} />
         ) : view.kind === 'project' && projectOf(view.id) ? (
           <ProjectView
             key={view.id}

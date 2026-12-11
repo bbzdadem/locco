@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Attachment, Character, Chat, ChatEvent, ChatHit, EditProject, Episode, GenerateRequest, MediaKind, Message, Project, ProjectRender, Ref, RenderRequest, ReviewIssue, Scene, SendRequest, Series, ShotPlan, Settings, Task, UsageRow } from '../shared/types'
 
 type Voice = { id: string; name: string; about: string; premade?: boolean }
@@ -76,9 +76,18 @@ const api = {
   cancelCall: (messageId: string, callId: string): Promise<void> => ipcRenderer.invoke('chat:cancelCall', messageId, callId),
 
   saveFile: (name: string, mime: string, bytes: Uint8Array): Promise<Attachment> => ipcRenderer.invoke('files:save', name, mime, bytes),
+  // A picked or dropped file's place on disk, and a video imported from there (converted if it's D-Log and a LUT is set).
+  pathOf: (file: File): string => webUtils.getPathForFile(file),
+  importVideo: (path: string): Promise<Attachment> => ipcRenderer.invoke('footage:import', path),
+  // The D-Log LUT: a .cube file's name and text, or null to remove it.
+  setLut: (name: string | null, text?: string): Promise<Settings> => ipcRenderer.invoke('settings:lut', name, text),
+  addLook: (name: string, text: string): Promise<string> => ipcRenderer.invoke('looks:add', name, text),
+  listLooks: (): Promise<string[]> => ipcRenderer.invoke('looks:list'),
   reveal: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:reveal', ref),
   missing: (refs: Ref[]): Promise<string[]> => ipcRenderer.invoke('files:missing', refs),
   saveAs: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:saveAs', ref),
+  saveText: (name: string, text: string): Promise<void> => ipcRenderer.invoke('files:saveText', name, text),
+  setFullScreen: (on: boolean): Promise<void> => ipcRenderer.invoke('window:fullScreen', on),
   openData: (): Promise<void> => ipcRenderer.invoke('files:openData'),
 
   tasks: (): Promise<Task[]> => ipcRenderer.invoke('tasks:list'),
@@ -94,6 +103,9 @@ const api = {
   onTasks: on<void>('tasks:changed'),
   onFocus: on<void>('focus'),
   onQuick: on<void>('quick'),
+  // How far the export running now is, 0-1.
+  onRenderProgress: on<number>('edits:progress'),
+  onImportProgress: on<{ path: string; done: number }>('footage:progress'),
 }
 
 contextBridge.exposeInMainWorld('locco', api)

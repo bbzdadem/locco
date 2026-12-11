@@ -1,0 +1,94 @@
+// Your own videos, brought in by path (never read into memory: camera files run to many GB). On the Mac's own disk the
+// copy is a clone (cp -c; Node's clone flag quietly does a full copy on macOS): instant, and no extra space until one
+// of the two changes. Drives that can't clone (exFAT) get a plain copy.
+//
+// D-Log: with a LUT chosen in Settings, 10-bit video without HDR tags is taken as log footage (DJI's D-Log M is 10-bit;
+// its HLG mode says so in the file's colour tags) and converted to normal colour once, on import, through the LUT.
+// The preview and the export then both show it right, and colour tweaks apply on top. It stays 10-bit (HEVC, the Mac's
+// hardware encoder) so later grading doesn't band.
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { copyFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { type Cube, lutLabel, parseCube } from '../shared/grade'
+import { basename, extname, join } from 'node:path'
+import type { Attachment } from '../shared/types'
+import { dirs, getSetting, setSetting } from './db'
+import { mimeOf } from './media'
+import { ffmpeg, probe, run, runProgress } from './series'
+
+export const lutPath = () => join(dirs.root, 'dlog.cube')
+export const lutName = () => (existsSync(lutPath()) ? getSetting('dlogLut') || 'dlog.cube' : '')
+
+export async function setLut(name: string, text: string) {
+  parseCube(text)
+  await writeFile(lutPath(), text)
+  setSetting('dlogLut', name)
+}
+export async function clearLut() {
+  await unlink(lutPath()).catch(() => {})
+  setSetting('dlogLut', '')
+}
+
+// Creative looks: .cube files picked for clips, kept in luts/ under their own name plus a short code from their content
+// (the same file added twice is kept once; a changed file with the same name is kept apart from the old one).
+export async function addLook(name: string, text: string) {
+  parseCube(text)
+  const base = basename(name, extname(name)).replace(/[^\w .()+-]+/g, '').trim().slice(0, 60) || 'Look'
+  const file = `${base}-${createHash('sha256').update(text).digest('hex').slice(0, 8)}.cube`
+  await writeFile(join(dirs.luts, file), text)
+  return file
+}
+export const listLooks = () => readdirSync(dirs.luts).filter((f) => f.endsWith('.cube')).sort((a, b) => lutLabel(a).localeCompare(lutLabel(b)))
+const cubes = new Map<string, Cube>()
+export function cubeFor(file: string): Cube {
+  const path = join(dirs.luts, basename(file))
+  if (!cubes.has(file)) {
+    if (!existsSync(path)) throw new Error(`The look “${lutLabel(file)}” is missing from Locco’s LUT folder: pick it again in the clip’s Colour tab, or choose None.`)
+    cubes.set(file, parseCube(readFileSync(path, 'utf8')))
+  }
+  return cubes.get(file)!
+}
+
+// Same path, size and date → the same copy, so importing a file twice doesn't copy it twice.
+const keyOf = async (path: string) => {
+  const s = await stat(path)
+  return `footage-${createHash('sha256').update(`${path}|${s.size}|${s.mtimeMs}`).digest('hex').slice(0, 16)}`
+}
+
+export async function cloneIn(path: string): Promise<string> {
+  const file = (await keyOf(path)) + (extname(path).toLowerCase() || '.mp4')
+  const to = join(dirs.media, file)
+  if (!existsSync(to)) await run('/bin/cp', ['-c', path, to]).catch(() => copyFile(path, to))
+  return file
+}
+
+// Is this log footage? 10-bit, not tagged HLG or PQ (HDR), and not one locco already converted (marked in its comment).
+export async function isLog(path: string) {
+  const head: string = await run(ffmpeg(), ['-hide_banner', '-i', path]).then(() => '', (e) => String(e.stderr ?? ''))
+  const video = /Stream #\S+.*Video: .*/.exec(head)?.[0] ?? ''
+  return /p10|p12|p010/.test(video) && !/arib-std-b67|smpte2084/.test(video) && !/comment\s*:\s*locco: from D-Log/.test(head)
+}
+
+export async function importVideo(path: string, onProgress: (done: number) => void = () => {}): Promise<Attachment> {
+  if (!existsSync(path)) throw new Error(`Can’t find ${basename(path)}: it may have moved.`)
+  const name = basename(path)
+  if (!lutName() || !(await isLog(path))) {
+    const file = await cloneIn(path)
+    return { kind: 'media', file, name, mime: mimeOf(file) }
+  }
+  const file = `${await keyOf(path)}-normal.mp4`
+  const to = join(dirs.media, file)
+  if (!existsSync(to)) {
+    const part = `${to}.part.mp4`
+    await runProgress(['-y', '-hide_banner', '-loglevel', 'error', '-i', path, '-map', '0:v:0', '-map', '0:a?',
+      '-vf', `lut3d=file='${lutPath().replace(/'/g, "\\\\'")}':interp=tetrahedral,format=p010le`,
+      '-c:v', 'hevc_videotoolbox', '-profile:v', 'main10', '-q:v', '70', '-tag:v', 'hvc1',
+      '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-metadata', 'comment=locco: from D-Log', '-c:a', 'copy', part],
+    (await probe(path)).seconds, onProgress, 6 * 3600_000).catch(async (e) => {
+      await unlink(part).catch(() => {})
+      throw new Error(`Couldn’t convert ${name} from D-Log: ${String(e.stderr || e.message).trim().split('\n').at(-1)}`)
+    })
+    await rename(part, to)
+  }
+  return { kind: 'media', file, name: `${name} (D-Log → normal)`, mime: 'video/mp4' }
+}

@@ -4,7 +4,8 @@ import { buildInput, fill, resolveMentions, slotLabel, slotsOf, type Refs } from
 import { generators, isEleven, MEDIA_MODELS } from '../src/shared/models'
 import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
-import { atempo, audible, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, removeItems, snap, splitAt, splitClip, toFrame, upgrade } from '../src/shared/timeline'
+import { cubeText, curveFn, gradeKey, gradePixel, graded, lookOf, lutLabel, lutOf, measure, parseCube, sampleCube, wheelRgb } from '../src/shared/grade'
+import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
 
 const img = (file: string): Attachment => ({ kind: 'uploads', file, name: file, mime: 'image/png' })
@@ -226,3 +227,119 @@ assert.deepEqual([grok.input.mode, grok.input.resolution], ['normal', '720p'])
 assert.deepEqual(buildInput(model('grok-imagine'), { mode: 'spicy' }, {}).notes, [])
 
 console.log(`\nAll checks passed. ${generators('image').length + generators('video').length + generators('audio').length} models, ${unpriced} without a price.`)
+
+// Long recordings are transcribed in parts under kie's 60 minutes, split in pauses.
+assert.deepEqual(transcriptParts(600, []), [0, 600])
+assert.deepEqual(transcriptParts(1300, []), [0, 1300]) // a few minutes over one part: kept whole
+assert.deepEqual(transcriptParts(4200, [[1190, 1192], [1290, 1300], [2405, 2407]]), [0, 1191, 2406, 3606, 4200])
+assert.deepEqual(transcriptParts(4200, [[1500, 1501]]), [0, 1200, 2400, 3600, 4200]) // no pause near a mark: split on the mark
+for (const len of [3601, 7200, 36000]) {
+  const c = transcriptParts(len, [])
+  for (let i = 1; i < c.length; i++) assert.ok(c[i] - c[i - 1] <= 22 * 60 + 1e-9, `part over 22 min in ${len} s`)
+}
+console.log('Transcript parts ok.')
+
+// Long edits render their video track in batches, split only at plain cuts.
+{
+  const clip = (start: number, fade = false) => ({ start, length: 1, ...(fade && { transition: { type: 'fade' as const, seconds: 0.5 } }) })
+  const plain = Array.from({ length: 45 }, (_, i) => clip(i))
+  assert.deepEqual(batchesOf(plain, 20).map((g) => g.length), [20, 20, 5])
+  assert.deepEqual(batchesOf(plain.slice(0, 20), 20).map((g) => g.length), [20])
+  // clip 20 crossfades into 19 (it starts before 19 ends): it stays in the first batch, and so does a chain after it.
+  const faded = plain.map((c, i) => (i === 20 ? clip(19.5, true) : i === 21 ? clip(20, true) : c))
+  assert.deepEqual(batchesOf(faded, 20).map((g) => g.length), [22, 20, 3])
+  console.log('Batches ok.')
+}
+
+// YouTube extras: captions as .srt within the exported part, markers as chapter lines.
+{
+  const p = upgradeForCheck()
+  assert.equal(toSrt(p), '1\n00:00:01,500 --> 00:00:03,000\nHello there\n\n2\n01:01:05,000 --> 01:01:06,250\nLater\n')
+  assert.equal(toSrt(p, [2, 10]), '1\n00:00:00,000 --> 00:00:01,000\nHello there\n')
+  assert.equal(chapters(p).text, '0:00 Intro\n1:05 Chapter 2\n1:01:00 Chapter 3')
+  assert.equal(chapters(p).problem, undefined)
+  assert.match(chapters(p, [0, 100]).problem!, /at least 3/)
+  assert.match(chapters({ ...p, markers: [5, 65] }).problem!, /10 seconds/)
+  console.log('YouTube extras ok.')
+}
+function upgradeForCheck() {
+  return {
+    id: 'x', version: 2, title: 't', aspect: '16:9', fps: 30, imports: [], exports: [], createdAt: 0, markers: [65, 3660],
+    tracks: [{ id: 'main', kind: 'video', name: 'Video' }, { id: 'c', kind: 'text', name: 'Captions' }, { id: 'h', kind: 'text', name: 'Hidden', hidden: true }],
+    items: [
+      { id: '1', track: 'c', start: 1.5, duration: 1.5, text: 'Hello there', style: 'caption' },
+      { id: '2', track: 'c', start: 3665, duration: 1.25, text: 'Later', style: 'caption' },
+      { id: '3', track: 'c', start: 5, duration: 1, text: 'A title', style: 'title' },
+      { id: '4', track: 'h', start: 6, duration: 1, text: 'Hidden caption', style: 'caption' },
+      { id: '5', track: 'main', start: 0, length: 3700, media: 'video', ref: { kind: 'media', file: 'a.mp4' }, in: 0, out: 3700, speed: 1 },
+    ],
+  } as any
+}
+
+// Grading: no table for an ungraded clip; a neutral grade changes nothing; each control moves colour the right way.
+{
+  assert.equal(graded({}), false)
+  assert.equal(graded({ contrast: 1, sat: 1 }), false)
+  const close = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6)
+  assert.ok(close(gradePixel({ contrast: 1, sat: 1 }, 0.2, 0.5, 0.8), [0.2, 0.5, 0.8]))
+  const [r, , b] = gradePixel({ warm: 1 }, 0.5, 0.5, 0.5)
+  assert.ok(r > 0.5 && b < 0.5, 'warmth')
+  assert.ok(gradePixel({ bright: 0.1 }, 0.4, 0.4, 0.4)[0] > 0.4, 'brightness')
+  const grey = gradePixel({ sat: 0 }, 0.9, 0.2, 0.1)
+  assert.ok(Math.abs(grey[0] - grey[1]) < 1e-6 && Math.abs(grey[1] - grey[2]) < 1e-6, 'no saturation is grey')
+  assert.equal(lutOf({ bright: 0.1 }).length, 33 ** 3 * 3)
+  assert.equal(cubeText({ bright: 0.1 }).split('\n').length, 33 ** 3 + 2)
+  // Neutral controls are no grade; different grades get different table names.
+  assert.equal(lookOf({ exposure: 0, tint: 0, lift: [0, 0, 0], curve: [[0, 0], [1, 1]] }), undefined)
+  assert.notEqual(gradeKey({ exposure: 0.5 }), gradeKey({ exposure: 0.51 }))
+  assert.equal(gradeKey({ exposure: 0.5 }), gradeKey({ exposure: 0.5, tint: 0 }))
+  assert.ok(gradePixel({ exposure: 1 }, 0.3, 0.3, 0.3)[0] > 0.4, 'exposure brightens')
+  // Shadows lift dark tones and leave black and white alone; highlights work on bright tones.
+  assert.ok(gradePixel({ shadows: 1 }, 0.25, 0.25, 0.25)[0] > 0.3)
+  assert.deepEqual(gradePixel({ shadows: 1, highlights: -1 }, 0, 0, 0), [0, 0, 0])
+  assert.ok(gradePixel({ highlights: -1 }, 0.75, 0.75, 0.75)[0] < 0.7)
+  // A wheel pushed to the top (red) adds red and takes from the others, summing to zero; its slider adds to all.
+  const push = wheelRgb([0, -1, 0])
+  assert.ok(push[0] > 0 && push[1] < 0 && push[2] < 0 && Math.abs(push[0] + push[1] + push[2]) < 1e-9)
+  assert.deepEqual(wheelRgb([0, 0, 0.5]), [0.5, 0.5, 0.5])
+  const [lr, , lb] = gradePixel({ lift: [0, -1, 0] }, 0.1, 0.1, 0.1)
+  assert.ok(lr > lb, 'red lift tints shadows red')
+  // The curve passes through its points without overshooting, and a lifted midpoint brightens mid grey.
+  const c = curveFn([[0, 0], [0.5, 0.7], [1, 1]])
+  assert.ok(Math.abs(c(0.5) - 0.7) < 1e-9 && c(0) === 0 && c(1) === 1)
+  for (let x = 0; x <= 1; x += 0.01) assert.ok(c(x) >= -1e-9 && c(x) <= 1 + 1e-9)
+  assert.ok(gradePixel({ curve: [[0, 0], [0.5, 0.7], [1, 1]] }, 0.5, 0.5, 0.5)[0] > 0.65)
+  // Vibrance boosts a dull colour more than a strong one.
+  const sat = (p: number[]) => Math.max(...p) - Math.min(...p)
+  assert.ok(sat(gradePixel({ vibrance: 1 }, 0.5, 0.45, 0.4)) / 0.1 > sat(gradePixel({ vibrance: 1 }, 0.9, 0.2, 0.1)) / 0.8)
+  // A creative look: a .cube written red-fastest whose output is (g, b, r) must read back as that, not mirrored.
+  const n = 5
+  const rows = [`TITLE "shift"`, `LUT_3D_SIZE ${n}`]
+  for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) rows.push(`${g / (n - 1)} ${b / (n - 1)} ${r / (n - 1)}`)
+  const shift = parseCube(rows.join('\n'))
+  const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6)
+  assert.ok(near(sampleCube(shift, 0.9, 0.3, 0.1), [0.3, 0.1, 0.9]), 'cube entry order')
+  assert.ok(near(gradePixel({ lut: 'shift.cube' }, 0.9, 0.3, 0.1, undefined, shift), [0.3, 0.1, 0.9]))
+  assert.ok(near(gradePixel({ lut: 'shift.cube', lutMix: 0.5 }, 0.9, 0.3, 0.1, undefined, shift), [0.6, 0.2, 0.5]), 'strength mixes')
+  assert.ok(near(gradePixel({ lut: 'shift.cube' }, 0.9, 0.3, 0.1), [0.9, 0.3, 0.1]), 'no table, no look')
+  // An input range other than 0-1 is honoured.
+  const wide = parseCube(['LUT_3D_SIZE 2', 'DOMAIN_MAX 2 2 2', '0 0 0', '1 0 0', '0 1 0', '1 1 0', '0 0 1', '1 0 1', '0 1 1', '1 1 1'].join('\n'))
+  assert.ok(near(sampleCube(wide, 1, 1, 1), [0.5, 0.5, 0.5]))
+  assert.throws(() => parseCube('LUT_1D_SIZE 2\n0 0 0\n1 1 1'), /1D/)
+  assert.throws(() => parseCube('LUT_3D_SIZE 2\n0 0 0'), /isn’t a 3D LUT/)
+  // A look without strength, or at none, is no look; the look's name drops the saved file's code.
+  assert.equal(lookOf({ lutMix: 0.5 }), undefined)
+  assert.equal(lookOf({ lut: 'x.cube', lutMix: 0 }), undefined)
+  assert.notEqual(gradeKey({ lut: 'a-0123abcd.cube' }), gradeKey({ lut: 'b-0123abcd.cube' }))
+  assert.equal(lutLabel('Kodak 2383-0123abcd.cube'), 'Kodak 2383')
+  // Scopes: a picture black on the left half and white on the right shows up as such in the waveform, the
+  // histogram and the clipping shares.
+  const px = new Uint8ClampedArray(4 * 4 * 2)
+  for (let i = 0; i < 8; i++) px.set(i % 4 < 2 ? [0, 0, 0, 255] : [255, 255, 255, 255], i * 4)
+  const m = measure(px, 4)
+  assert.equal(m.wave[0 * 256 + 0], 2)
+  assert.equal(m.wave[3 * 256 + 255], 2)
+  assert.equal(m.hist[1][255], 4)
+  assert.deepEqual([m.black, m.white], [0.5, 0.5])
+  console.log('Grade ok.')
+}
