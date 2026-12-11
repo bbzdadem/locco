@@ -16,7 +16,7 @@ const capture = (e: React.PointerEvent) => {
   } catch {}
 }
 const HEIGHT: Record<Track['kind'], number> = { video: 56, text: 34, audio: 40 }
-type Drag = { id: string; mode: 'move' | 'trim-l' | 'trim-r'; x: number; orig: Item; before: EditProject; index: number; moved?: boolean }
+type Drag = { id: string; mode: 'move' | 'trim-l' | 'trim-r'; x: number; y: number; orig: Item; before: EditProject; index: number; moved?: boolean }
 
 // The timeline: drag a clip to move it (reorder on the video track), drag its edges to trim, click the ruler to move the
 // playhead, drop media from the left onto a track. Edges snap to other clips and the playhead. Shift- or ⌘-click adds to the
@@ -50,6 +50,8 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
   const dragRef = useRef<Drag | null>(null)
   const [drag, setDrag] = useState<Drag | null>(null)
   const [ghost, setGhost] = useState(0)
+  // How far a dragged clip has been pulled up or down toward the video track or off it (drawn there until it's dropped).
+  const [lift, setLift] = useState(0)
   const ghostRef = useRef(0)
   const total = duration(p)
   const width = Math.max((total + 6) * pps, 600)
@@ -97,6 +99,13 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
     return () => el.removeEventListener('wheel', wheel)
   }, [onZoom])
 
+  // The track under the pointer that the dragged item can go onto: one of the same kind (text, sound, or picture: the
+  // video track and overlays), not locked.
+  const trackAt = (x: number, y: number, it: Item) => {
+    const id = (document.elementsFromPoint(x, y).find((el) => (el as HTMLElement).dataset?.track) as HTMLElement | undefined)?.dataset.track
+    const [to, from] = [p.tracks.find((t) => t.id === id), p.tracks.find((t) => t.id === it.track)]
+    return to && from && to.id !== from.id && !to.locked && to.kind === from.kind ? to.id : undefined
+  }
   function down(e: React.PointerEvent, it: Item) {
     e.stopPropagation()
     if (p.tracks.find((t) => t.id === it.track)?.locked) return
@@ -104,10 +113,14 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     const off = e.clientX - r.left
     const mode = off < 7 ? 'trim-l' : off > r.width - 7 ? 'trim-r' : 'move'
-    capture(e)
-    dragRef.current = { id: it.id, mode, x: e.clientX, orig: it, before: structuredClone(p), index: p.items.filter((x) => x.track === MAIN).indexOf(it) }
+    // Captured by the timeline, not the clip: a clip moved to another track is drawn anew there.
+    try {
+      scroller.current!.setPointerCapture(e.pointerId)
+    } catch {}
+    dragRef.current = { id: it.id, mode, x: e.clientX, y: e.clientY, orig: it, before: structuredClone(p), index: p.items.filter((x) => x.track === MAIN).indexOf(it) }
     setDrag(dragRef.current)
     setGhost((ghostRef.current = 0))
+    setLift(0)
   }
   function move(e: React.PointerEvent) {
     const drag = dragRef.current
@@ -121,10 +134,18 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
     const media = o.media === 'video' || o.media === 'audio'
     const speed = o.speed ?? 1
     if (drag.mode === 'move') {
-      if (o.track === MAIN) return setGhost((ghostRef.current = dt * pps))
+      if (o.track === MAIN) return setGhost((ghostRef.current = dt * pps)), setLift(e.clientY - drag.y)
       const start = Math.max(0, snap(o.start + dt, edges, within))
       const end = snap(start + itemLength(o), edges, within) - itemLength(o)
-      return change((x) => void (x.items.find((y) => y.id === o.id)!.start = +(Math.abs(end - start) < within ? end : start).toFixed(3)), false)
+      // Up or down onto another track of its kind (onto the video track itself only when dropped: see up).
+      const to = trackAt(e.clientX, e.clientY, o)
+      if (to && to !== MAIN) drag.moved = true
+      setLift(to === MAIN ? e.clientY - drag.y : 0)
+      return change((x) => {
+        const it = x.items.find((y) => y.id === o.id)!
+        it.start = +(Math.abs(end - start) < within ? end : start).toFixed(3)
+        if (to && to !== MAIN) it.track = to
+      }, false)
     }
     change((x) => {
       const it = x.items.find((y) => y.id === o.id)!
@@ -151,13 +172,37 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
       } else it.duration = +Math.max(0.2, snap(o.start + (o.duration ?? 3) + dt, edges, within) - o.start).toFixed(3)
     }, false)
   }
-  function up() {
+  function up(e: React.PointerEvent) {
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
     const ghost = ghostRef.current
     const o = drag.orig
-    if (drag.mode === 'move' && o.track === MAIN) {
+    const to = drag.mode === 'move' && trackAt(e.clientX, e.clientY, p.items.find((y) => y.id === o.id) ?? o)
+    setLift(0)
+    if (to && o.track === MAIN) {
+      // Off the video track onto an overlay, where it was dropped; the clips after it close up.
+      change((x) => {
+        const it = x.items.find((y) => y.id === o.id)!
+        Object.assign(it, { track: to, start: +Math.max(0, o.start + ghost / pps).toFixed(3) })
+        delete it.transition
+      }, false)
+      commit(drag.before)
+    } else if (to === MAIN) {
+      // Onto the video track, between the clips around where it was dropped.
+      const cur = p.items.find((y) => y.id === o.id)!
+      const mid = cur.start + itemLength(cur) / 2
+      const at = p.items.filter((x) => x.track === MAIN && x.start + itemLength(x) / 2 < mid).length
+      change((x) => {
+        const it = x.items.find((y) => y.id === o.id)!
+        it.track = MAIN
+        delete it.link
+        const main = x.items.filter((y) => y.track === MAIN && y.id !== o.id)
+        main.splice(at, 0, it)
+        x.items = [...main, ...x.items.filter((y) => y.track !== MAIN)]
+      }, false)
+      commit(drag.before)
+    } else if (drag.mode === 'move' && o.track === MAIN) {
       // Drop position on the video track: the clip goes before the first clip whose middle it passed.
       const mid = o.start + ghost / pps + itemLength(o) / 2
       const others = p.items.filter((x) => x.track === MAIN && x.id !== o.id)
@@ -221,10 +266,10 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
                   <IconButton title="Remove empty track" className="ml-auto size-6" onClick={() => change((x) => void (x.tracks = x.tracks.filter((y) => y.id !== tr.id)))}><X size={12} /></IconButton>
                 )}
               </div>
-              <div className="relative flex-1" onPointerDown={(e) => (e.target === e.currentTarget ? (onSelect(null), onSeek(tAt(e.clientX))) : undefined)}
+              <div data-track={tr.id} className="relative flex-1" onPointerDown={(e) => (e.target === e.currentTarget ? (onSelect(null), onSeek(tAt(e.clientX))) : undefined)}
                 onDragOver={(e) => e.preventDefault()} onDrop={(e) => (e.preventDefault(), !tr.locked && onDrop(tr, tAt(e.clientX), e.dataTransfer.getData('text/x-locco')))}>
                 {items.map((it) => {
-                  const dragging = drag?.id === it.id && drag.mode === 'move' && it.track === MAIN
+                  const dragging = drag?.id === it.id && drag.mode === 'move' && (it.track === MAIN || lift !== 0)
                   const thumb = it.ref && thumbs[`${it.ref.kind}/${it.ref.file}`]
                   const wave = it.media === 'audio' && it.ref && waves[`${it.ref.kind}/${it.ref.file}`]
                   const on = sel === it.id || picked.includes(it.id)
@@ -234,7 +279,7 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
                     <div key={it.id} onPointerDown={(e) => down(e, it)}
                       style={{
                         left: it.start * pps, width: w, top: 4, height: HEIGHT[tr.kind],
-                        transform: dragging ? `translateX(${ghost}px)` : undefined, zIndex: dragging ? 5 : undefined,
+                        transform: dragging ? `translate(${it.track === MAIN ? ghost : 0}px, ${lift}px)` : undefined, zIndex: dragging ? 5 : undefined,
                         backgroundImage: thumb ? `url("${thumb}")` : wave ? `url("${wave}")` : undefined,
                         // A waveform covers the whole file; the part in use shows under the clip.
                         ...(wave && { backgroundSize: `${((it.source ?? it.out ?? 1) / (it.speed ?? 1)) * pps}px 100%`, backgroundPosition: `${(-(it.in ?? 0) / (it.speed ?? 1)) * pps}px 0`, backgroundRepeat: 'no-repeat' }),
