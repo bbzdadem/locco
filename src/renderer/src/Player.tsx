@@ -1,4 +1,4 @@
-import { cloneElement, useEffect, useRef } from 'react'
+import { cloneElement, Fragment, useEffect, useRef } from 'react'
 import { audible, duckGain, ducks, itemLength, litWord, MAIN, motionAt, speechSpans, trackVolume, valueAt, videoEnd, ZOOM_IN } from '../../shared/timeline'
 import { lookOf } from '../../shared/grade'
 import type { EditProject, Item } from '../../shared/types'
@@ -72,7 +72,8 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
     let raf = 0
     let last = 0
     const tick = (now: number) => {
-      const t = clock.current.t + ((now - clock.current.at) / 1000) * rate
+      // A frame's time can be just before play was pressed; going below 0 would show the last clip for a moment.
+      const t = clock.current.t + (Math.max(0, now - clock.current.at) / 1000) * rate
       if (t >= total) return sync(total, false), onTime(total), onEnd()
       if (rate < 0 && t <= 0) return sync(0, false), onTime(0), onEnd()
       sync(t, rate > 0)
@@ -172,13 +173,14 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
           style: { filter: `blur(${Math.round(frame.current ? frame.current.clientWidth / 40 : 8)}px)`, transform: `scale(1.1)${it.flip ? ' scaleX(-1)' : ''}` },
           className: `absolute inset-0 size-full object-cover ${hide}`,
         }
-        return it.media === 'image' ? [
+        // Keyed by clip: without it React goes by place in the list, and every cut would load all the clips again (black).
+        return <Fragment key={it.id}>{it.media === 'image' ? [
           behind && withGrade(it, `${it.id}#bg`, <img key={`${it.id}#bg`} ref={keep(`${it.id}#bg`)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" alt="" {...behind} style={{ ...behind.style, ...alpha }} />),
           withGrade(it, it.id, <img key={it.id} ref={keep(it.id)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" alt="" style={{ ...frameStyle(it), ...alpha }} className={`absolute inset-0 size-full ${hide}`} />),
         ] : [
           behind && withGrade(it, `${it.id}#bg`, <video key={`${it.id}#bg`} ref={register(it, '#bg')} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline muted {...behind} style={{ ...behind.style, ...alpha }} />),
           withGrade(it, it.id, <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline style={{ ...frameStyle(it), ...alpha }} className={`absolute inset-0 size-full ${hide}`} />),
-        ]
+        ]}</Fragment>
       })}
       {dip && <div className="pointer-events-none absolute inset-0" style={{ background: dip.color, opacity: dip.opacity }} />}
       {overlays.map((it) => {
@@ -193,9 +195,9 @@ export function Player({ p, time, playing, rate = 1, onTime, onEnd, guides, sele
           ...(c && { objectViewBox: `inset(${c.t * 100}% ${c.r * 100}% ${c.b * 100}% ${c.l * 100}%)` }),
         } as React.CSSProperties
         const cls = `pointer-events-none absolute h-auto ${at(it) ? '' : 'invisible'}`
-        return it.media === 'image'
+        return <Fragment key={it.id}>{it.media === 'image'
           ? withGrade(it, it.id, <img key={it.id} ref={keep(it.id)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" alt="" style={style} className={cls} />)
-          : withGrade(it, it.id, <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline style={style} className={cls} />)
+          : withGrade(it, it.id, <video key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" playsInline style={style} className={cls} />)}</Fragment>
       })}
       {audio.map((it) => <audio key={it.id} ref={register(it)} src={mediaUrl(it.ref!)} crossOrigin="anonymous" preload="auto" />)}
       {texts.map((it) => <img key={it.id} src={textImage(it, p.aspect, undefined, it.words && litWord(it.words, time - it.start))} alt={it.text} style={{ ...textStyle(it), zIndex: layer(it) }} className="pointer-events-none absolute inset-0 size-full" />)}
