@@ -7,7 +7,8 @@
 // The preview and the export then both show it right, and colour tweaks apply on top. It stays 10-bit (HEVC, the Mac's
 // hardware encoder) so later grading doesn't band.
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { app } from 'electron'
+import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { copyFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { type Cube, lutLabel, parseCube } from '../shared/grade'
 import { basename, extname, join } from 'node:path'
@@ -30,13 +31,22 @@ export async function clearLut() {
 }
 
 // Creative looks: .cube files picked for clips, kept in luts/ under their own name plus a short code from their content
-// (the same file added twice is kept once; a changed file with the same name is kept apart from the old one).
+// (the same content added twice is kept once, even under another name; a changed file with the same name is kept apart).
 export async function addLook(name: string, text: string) {
   parseCube(text)
   const base = basename(name, extname(name)).replace(/[^\w .()+-]+/g, '').trim().slice(0, 60) || 'Look'
-  const file = `${base}-${createHash('sha256').update(text).digest('hex').slice(0, 8)}.cube`
+  const tail = `-${createHash('sha256').update(text).digest('hex').slice(0, 8)}.cube`
+  const same = readdirSync(dirs.luts).find((f) => f.endsWith(tail))
+  if (same) return same
+  const file = base + tail
   await writeFile(join(dirs.luts, file), text)
   return file
+}
+// The looks locco comes with (resources/luts, already named with their content code), put back at each start if missing.
+export function seedLooks() {
+  const from = app.isPackaged ? join(process.resourcesPath, 'luts') : join(app.getAppPath(), 'resources/luts')
+  if (!existsSync(from)) return
+  for (const f of readdirSync(from).filter((f) => f.endsWith('.cube'))) if (!existsSync(join(dirs.luts, f))) copyFileSync(join(from, f), join(dirs.luts, f))
 }
 export const listLooks = () => readdirSync(dirs.luts).filter((f) => f.endsWith('.cube')).sort((a, b) => lutLabel(a).localeCompare(lutLabel(b)))
 const cubes = new Map<string, Cube>()

@@ -12,7 +12,7 @@ import {
 import { dirs, getSetting, openDb, setSetting, usage } from './db'
 import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProjects as listEdits, listVersions, renderProject, saveProject as saveEdit, saveVersion, sound, SOUNDS, thumb, waveform, wordsIn } from './editor'
 import { cliArgs, runCli } from './cli'
-import { addLook, clearLut, importVideo, listLooks, lutName, setLut } from './footage'
+import { addLook, clearLut, importVideo, listLooks, lutName, seedLooks, setLut } from './footage'
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
 import { credits, setKey } from './kie'
@@ -111,6 +111,7 @@ const emit = (e: ChatEvent) => win?.webContents.send('chat:event', e)
 
 app.whenReady().then(async () => {
   openDb(app.getPath('userData'))
+  seedLooks()
   await loadKey()
   await loadElevenKey()
   await loadClaudeKey()

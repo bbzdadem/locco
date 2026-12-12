@@ -34,6 +34,10 @@
       {
         "from": "node_modules/ffmpeg-static/ffmpeg",
         "to": "ffmpeg"
+      },
+      {
+        "from": "resources/luts",
+        "to": "luts"
       }
     ]
   },

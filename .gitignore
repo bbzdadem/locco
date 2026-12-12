@@ -1,5 +1,7 @@
 node_modules/
 out/
 dist/
+# DJI's own LUT files: built into the app on this Mac, not republished in the public repo
+resources/luts/
 .env
 .DS_Store
