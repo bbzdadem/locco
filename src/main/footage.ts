@@ -17,7 +17,7 @@ import { type Cube, isConversion, lutLabel, parseCube } from '../shared/grade'
 import { basename, extname, join } from 'node:path'
 import type { Attachment, Ref } from '../shared/types'
 import { dirs, getSetting, setSetting } from './db'
-import { driveOf, mimeOf, pathOf } from './media'
+import { createdAt, driveOf, mimeOf, pathOf } from './media'
 import { ffmpeg, probe, run, runProgress } from './series'
 
 export const lutPath = () => join(dirs.root, 'dlog.cube')
@@ -104,9 +104,10 @@ export async function isLog(path: string) {
 export async function importVideo(path: string, onProgress: (done: number) => void = () => {}): Promise<Attachment> {
   if (!existsSync(path)) throw new Error(`Can’t find ${basename(path)}: it may have moved.`)
   const name = basename(path)
+  const created = await createdAt(path)
   if (!lutName() || !(await isLog(path))) {
     const file = await cloneIn(path)
-    return { kind: 'media', file, name, mime: mimeOf(file) }
+    return { kind: 'media', file, name, mime: mimeOf(file), created }
   }
   const file = `${await keyOf(path)}-normal.mp4`
   const to = join(dirs.media, file)
@@ -122,5 +123,5 @@ export async function importVideo(path: string, onProgress: (done: number) => vo
     })
     await rename(part, to)
   }
-  return { kind: 'media', file, name: `${name} (D-Log → normal)`, mime: 'video/mp4' }
+  return { kind: 'media', file, name: `${name} (D-Log → normal)`, mime: 'video/mp4', created }
 }

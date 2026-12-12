@@ -17,7 +17,7 @@ import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
 import { clipFrame, gradeWithClaude, measureClip } from './grading'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
 import { credits, setKey } from './kie'
-import { mimeOf, pathOf, saveUpload } from './media'
+import { createdAt, mimeOf, pathOf, saveUpload } from './media'
 import {
   deleteCharacter, deletedSeries, deleteSeries, listCharacters, listSeries, mediaSeconds, render, restoreSeries, reviseScript, saveCharacter, saveSeries,
   directScript, improveScene, improveSummary, writeRecap, writeScript, planAds, reviewScript, voiceTrack, writeAds, writeSeries } from './series'
@@ -250,6 +250,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('looks:claude', (_e, req: GradeRequest) => gradeWithClaude(req))
   ipcMain.handle('settings:lut', async (_e, name: string | null, text?: string) => (name ? await setLut(name, text ?? '') : await clearLut(), settings()))
   ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(existsSync(pathOf(ref)) ? realpathSync(pathOf(ref)) : pathOf(ref)))
+  // When files were made on disk: one picked on the Mac (by path), or Locco's own.
+  ipcMain.handle('files:created', (_e, files: (Ref | string)[]) => Promise.all(files.map((f) => createdAt(typeof f === 'string' ? f : pathOf(f)))))
   // Which of these files are gone (moved to the Trash, or on a drive that isn't connected), as kind/file.
   ipcMain.handle('files:missing', (_e, refs: Ref[]) => refs.filter((r) => !existsSync(pathOf(r))).map((r) => `${r.kind}/${r.file}`))
   ipcMain.handle('window:fullScreen', (_e, on: boolean) => win?.setFullScreen(on))

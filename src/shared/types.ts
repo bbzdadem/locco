@@ -1,5 +1,6 @@
 export type Ref = { kind: 'uploads' | 'media'; file: string }
-export type Attachment = Ref & { name: string; mime: string }
+// created: when the original was made (ms), kept for files imported into an edit.
+export type Attachment = Ref & { name: string; mime: string; created?: number }
 
 // summaryUpto: messages up to this time are condensed into a summary for the model (long chats).
 export type Chat = { id: string; title: string; model: string; updatedAt: number; pinned?: boolean; projectId?: string; summaryUpto?: number }

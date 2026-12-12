@@ -327,3 +327,11 @@ export function chapters(p: EditProject, range?: [number, number]): { text: stri
     : short ? 'YouTube needs every chapter to last at least 10 seconds: move or remove the markers that are too close.' : undefined
   return { text, ...(problem && { problem }) }
 }
+
+// When a file was made, from a name cameras give it (DJI_20261212133310_0009_D.MP4, IMG_20261212_133310.jpg), in ms.
+export function nameDate(name: string): number | undefined {
+  const m = /(?<!\d)(20\d\d)(\d\d)(\d\d)[_-]?(\d\d)(\d\d)(\d\d)(?!\d)/.exec(name)
+  if (!m) return
+  const [y, mo, d, h, mi, s] = m.slice(1).map(Number)
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 24 && mi < 60 && s < 60 ? +new Date(y, mo - 1, d, h, mi, s) : undefined
+}

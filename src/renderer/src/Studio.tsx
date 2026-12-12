@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowLeftRight, ArrowUp, History, Minimize2, PanelLeft, Layers, Maximize2, Mic, RefreshCw, ScanLine, Snowflake, Square, Type, Undo2, Upload, Video, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { audible, chapters, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, toFrame, toggleKey, toSrt, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd } from '../../shared/timeline'
+import { audible, chapters, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, toFrame, toggleKey, toSrt, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd, nameDate } from '../../shared/timeline'
 import { LOOK_KEYS, lookOf } from '../../shared/grade'
 import { timing } from '../../shared/timing'
 import { adVersions } from '../../shared/ads'
@@ -1051,7 +1051,10 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
     setImportError('')
     const ok = files.filter((f) => ACCEPT_IMPORT.split(',').includes(f.type))
     const rest = ok.filter((f) => !f.type.startsWith('video/'))
-    if (rest.length) onImport(await toAttachments(rest, ACCEPT_IMPORT))
+    if (rest.length) {
+      const dates = await api.created(rest.map((f) => api.pathOf(f)))
+      onImport((await toAttachments(rest, ACCEPT_IMPORT)).map((a, i) => ({ ...a, created: dates[i] })))
+    }
     for (const f of ok.filter((x) => x.type.startsWith('video/'))) {
       setImporting({ name: f.name, done: 0 })
       try {
@@ -1063,7 +1066,14 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
     setImporting(null)
   }
   const made: Media[] = tasks.flatMap((t) => t.files.filter((f) => !/-cover\./.test(f)).map((f) => ({ ref: { kind: 'media' as const, file: f }, media: kindOfFile(f), label: t.prompt.slice(0, 60) || t.label })))
-  const imported: Media[] = p.imports.map((a) => ({ ref: { kind: a.kind, file: a.file }, media: kindOfFile(a.name), label: a.name }))
+  // Oldest first, by when each was made. Ones imported before that was kept: from the camera's file name, else the date on disk.
+  const undated = p.imports.filter((a) => !a.created && !nameDate(a.name))
+  const [dates, setDates] = useState<Record<string, number | undefined>>({})
+  useEffect(() => {
+    if (undated.length) void api.created(undated).then((d) => setDates(Object.fromEntries(undated.map((a, i) => [a.file, d[i]]))))
+  }, [undated.map((a) => a.file).join()])
+  const madeAt = (a: Attachment) => a.created ?? nameDate(a.name) ?? dates[a.file] ?? Number.MAX_SAFE_INTEGER
+  const imported: Media[] = [...p.imports].sort((a, b) => madeAt(a) - madeAt(b)).map((a) => ({ ref: { kind: a.kind, file: a.file }, media: kindOfFile(a.name), label: a.name }))
   const list = (tab === 'locco' ? made : imported).filter((m) => kind === 'all' || m.media === kind)
   return (
     <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-hidden">
@@ -1745,7 +1755,7 @@ function Tips() {
           {keys.map(([k, v]) => [<dt key={k} className="font-medium whitespace-nowrap tabular-nums">{k}</dt>, <dd key={v} className="text-muted">{v}</dd>])}
         </dl>
       </details>
-      <p className="flex items-center gap-1.5 text-xs text-faint"><FolderOpen size={12} /> Exports are saved with your media, or in “Locco exports” on the external drive your clips are on. Show in Finder opens the file.</p>
+      <p className="flex items-center gap-1.5 text-xs text-faint"><FolderOpen size={12} className="shrink-0" /> Exports are saved with your media, or in “Locco exports” on the external drive your clips are on. Show in Finder opens the file.</p>
     </div>
   )
 }

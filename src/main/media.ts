@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { Attachment, Ref } from '../shared/types'
 import { db, dirs } from './db'
@@ -26,6 +26,10 @@ export const driveOf = (path: string) => {
     return undefined
   }
 }
+
+// When a file was made on disk, in ms: the earlier of its created and changed dates, since some copies reset the first.
+export const createdAt = (path: string) =>
+  stat(path).then((s) => Math.min(...[s.birthtimeMs, s.mtimeMs].filter((t) => t > 0)), () => undefined)
 
 // Attachments are stored by content hash, so the same file dropped twice is kept once.
 export async function saveUpload(name: string, mime: string, bytes: Uint8Array): Promise<Attachment> {

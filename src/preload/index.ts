@@ -92,6 +92,7 @@ const api = {
   saveStyles: (styles: Style[]): Promise<void> => ipcRenderer.invoke('styles:save', styles),
   gradeWithClaude: (req: GradeRequest): Promise<{ look: Look; note: string }> => ipcRenderer.invoke('looks:claude', req),
   reveal: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:reveal', ref),
+  created: (files: (Ref | string)[]): Promise<(number | undefined)[]> => ipcRenderer.invoke('files:created', files),
   missing: (refs: Ref[]): Promise<string[]> => ipcRenderer.invoke('files:missing', refs),
   saveAs: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:saveAs', ref),
   saveText: (name: string, text: string): Promise<void> => ipcRenderer.invoke('files:saveText', name, text),

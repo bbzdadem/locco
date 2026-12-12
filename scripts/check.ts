@@ -5,7 +5,7 @@ import { generators, isEleven, MEDIA_MODELS } from '../src/shared/models'
 import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
 import { cubeText, curveFn, fromClaude, gradeKey, gradePixel, graded, isConversion, levels, lookOf, lutLabel, lutOf, matchedLook, matchTone, measure, parseCube, sampleCube, toClaude, toneOf, wheelRgb } from '../src/shared/grade'
-import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
+import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, nameDate, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
 
 const img = (file: string): Attachment => ({ kind: 'uploads', file, name: file, mime: 'image/png' })
@@ -238,6 +238,11 @@ for (const len of [3601, 7200, 36000]) {
   for (let i = 1; i < c.length; i++) assert.ok(c[i] - c[i - 1] <= 22 * 60 + 1e-9, `part over 22 min in ${len} s`)
 }
 console.log('Transcript parts ok.')
+
+// A file's date from a camera's name for it; numbers that aren't a date are left alone.
+assert.equal(nameDate('DJI_20261212133310_0009_D.MP4'), +new Date(2026, 11, 12, 13, 33, 10))
+assert.equal(nameDate('IMG_20261212_133310.jpg'), +new Date(2026, 11, 12, 13, 33, 10))
+for (const n of ['clip.mp4', 'a-20269912133310.mp4', '120261212133310.mp4']) assert.equal(nameDate(n), undefined, n)
 
 // Long edits render their video track in batches, split only at plain cuts.
 {
