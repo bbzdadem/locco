@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { Attachment, Character, Chat, ChatEvent, ChatHit, EditProject, Episode, GenerateRequest, MediaKind, Message, Project, ProjectRender, Ref, RenderRequest, ReviewIssue, Scene, SendRequest, Series, ShotPlan, Settings, Task, UsageRow } from '../shared/types'
+import type { Attachment, Character, Chat, ChatEvent, ChatHit, EditProject, Episode, GenerateRequest, GradeRequest, Look, MediaKind, Message, Project, ProjectRender, Ref, RenderRequest, ReviewIssue, Scene, SendRequest, Series, ShotPlan, Settings, Task, UsageRow } from '../shared/types'
 
 type Voice = { id: string; name: string; about: string; premade?: boolean }
 
@@ -83,6 +83,9 @@ const api = {
   setLut: (name: string | null, text?: string): Promise<Settings> => ipcRenderer.invoke('settings:lut', name, text),
   addLook: (name: string, text: string): Promise<string> => ipcRenderer.invoke('looks:add', name, text),
   listLooks: (): Promise<string[]> => ipcRenderer.invoke('looks:list'),
+  // The log mode a clip was recorded in and the LUT that converts it, when the camera says.
+  conversionFor: (ref: Ref): Promise<{ mode: string; file: string } | undefined> => ipcRenderer.invoke('looks:conversion', ref),
+  gradeWithClaude: (req: GradeRequest): Promise<{ look: Look; note: string }> => ipcRenderer.invoke('looks:claude', req),
   reveal: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:reveal', ref),
   missing: (refs: Ref[]): Promise<string[]> => ipcRenderer.invoke('files:missing', refs),
   saveAs: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:saveAs', ref),

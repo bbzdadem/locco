@@ -57,3 +57,23 @@ export async function claudeBlocks(files: Attachment[]) {
   }
   return blocks
 }
+
+// One question with an answer in a fixed JSON shape. Returns the answer and the whole reply, which goes back unchanged as
+// the assistant's turn when asking on. Opus, as the hardest looking-and-judging job in the app; a safety refusal is retried
+// on another model by Anthropic itself (fallbacks).
+export async function claudeJson<T>(system: string, messages: Anthropic.Beta.BetaMessageParam[], schema: Record<string, unknown>): Promise<{ value: T; reply: Anthropic.Beta.BetaMessageParam }> {
+  if (!client) throw new Error('Add your Claude key in Settings to grade with Claude.')
+  const r = await client.beta.messages.create({
+    model: 'claude-opus-5-5', max_tokens: 16000, system, messages, thinking: { type: 'adaptive' },
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+  }, { timeout: 180_000 }).catch((e: unknown) => {
+    if (e instanceof Anthropic.AuthenticationError) throw new Error('Anthropic refused your Claude key. Check it in Settings.')
+    if (e instanceof Anthropic.RateLimitError) throw new Error('Anthropic is limiting your key right now. Try again in a minute.')
+    throw new Error(`Anthropic: ${(e as Error).message}`)
+  })
+  if (r.stop_reason === 'refusal') throw new Error('Claude declined this one. Try other words or another picture.')
+  const text = r.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('')
+  if (r.stop_reason !== 'end_turn' || !text) throw new Error('Claude’s answer was cut off. Try again.')
+  return { value: JSON.parse(text) as T, reply: { role: 'assistant', content: r.content as Anthropic.Beta.BetaContentBlockParam[] } }
+}

@@ -10,6 +10,7 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v))
 
 // What each slider is when it does nothing.
 const NEUTRAL = { exposure: 0, warm: 0, tint: 0, bright: 0, contrast: 1, highlights: 0, shadows: 0, sat: 1, vibrance: 0, lutMix: 1 }
+// The grade itself: what copying, pasting and resetting a grade cover (not conv, which is the clip's own).
 export const LOOK_KEYS: (keyof Look)[] = [...(Object.keys(NEUTRAL) as (keyof Look)[]), 'lift', 'gamma', 'gain', 'curve', 'lut']
 
 const flatCurve = (c: [number, number][]) => c.every(([x, y]) => Math.abs(x - y) < 1e-4)
@@ -22,6 +23,7 @@ export function lookOf(it: Look): Look | undefined {
   const l: Look = {}
   for (const k of LOOK_KEYS) if (!doesNothing(k, it[k])) (l as Record<string, unknown>)[k] = it[k]
   if (!l.lut || l.lutMix === 0) delete l.lut, delete l.lutMix
+  if (it.conv) l.conv = it.conv
   return Object.keys(l).length ? l : undefined
 }
 
@@ -63,6 +65,8 @@ export function sampleCube(c: Cube, r: number, g: number, b: number): [number, n
 }
 // A look's name as shown: its saved file name without the short code that keeps different files apart.
 export const lutLabel = (file: string) => file.replace(/-[0-9a-f]{8}\.cube$/i, '').replace(/\.cube$/i, '')
+// LUTs that turn log footage into normal colour, told by their name: offered as conversions, not as looks.
+export const isConversion = (file: string) => /rec\.?\s*709/i.test(file)
 export const graded = (l?: Look): l is Look => !!l && !!lookOf(l)
 
 // A colour wheel's push per channel. The wheel is drawn as a CSS conic gradient (red at the top, clockwise), so the
@@ -109,11 +113,13 @@ export function curveFn(pts: [number, number][]): (x: number) => number {
   }
 }
 
-// One colour, 0-1 RGB as the video shows it, through the grade, in this order: white balance, exposure (in linear
+// One colour, 0-1 RGB as the video shows it, through the grade, in this order: the camera's conversion (conv), white
+// balance, exposure (in linear
 // light), the shadows/midtones/highlights wheels (lift, gamma, gain), brightness and contrast, highlights and shadows,
 // the curve, saturation and vibrance, then the creative look (its .cube table, mixed in by lutMix). Used to build the
-// table (lutOf), not per frame. Without the look's table (cube) the look is left out.
-export function gradePixel(l: Look, r: number, g: number, b: number, curve = l.curve && curveFn(l.curve), cube?: Cube): [number, number, number] {
+// table (lutOf), not per frame. Without its table (cube, convCube) the look or conversion is left out.
+export function gradePixel(l: Look, r: number, g: number, b: number, curve = l.curve && curveFn(l.curve), cube?: Cube, convCube?: Cube): [number, number, number] {
+  if (l.conv && convCube) [r, g, b] = sampleCube(convCube, r, g, b)
   const [w, t] = [l.warm ?? 0, l.tint ?? 0]
   ;[r, g, b] = [r * (1 + 0.12 * w + 0.05 * t), g * (1 + 0.02 * w - 0.1 * t), b * (1 - 0.12 * w + 0.05 * t)]
   if (l.exposure) {
@@ -142,14 +148,14 @@ export function gradePixel(l: Look, r: number, g: number, b: number, curve = l.c
 }
 
 // The table: size³ RGB entries, red changing fastest (the .cube order, and a WebGL 3D texture's x, y, z).
-export function lutOf(l: Look, size = LUT_SIZE, cube?: Cube): Float32Array {
+export function lutOf(l: Look, size = LUT_SIZE, cube?: Cube, convCube?: Cube): Float32Array {
   const out = new Float32Array(size ** 3 * 3)
   const curve = l.curve && curveFn(l.curve)
   let i = 0
   for (let b = 0; b < size; b++)
     for (let g = 0; g < size; g++)
       for (let r = 0; r < size; r++) {
-        const [x, y, z] = gradePixel(l, r / (size - 1), g / (size - 1), b / (size - 1), curve, cube)
+        const [x, y, z] = gradePixel(l, r / (size - 1), g / (size - 1), b / (size - 1), curve, cube, convCube)
         out[i++] = x
         out[i++] = y
         out[i++] = z
@@ -157,8 +163,8 @@ export function lutOf(l: Look, size = LUT_SIZE, cube?: Cube): Float32Array {
   return out
 }
 
-export function cubeText(l: Look, size = LUT_SIZE, cube?: Cube): string {
-  const t = lutOf(l, size, cube)
+export function cubeText(l: Look, size = LUT_SIZE, cube?: Cube, convCube?: Cube): string {
+  const t = lutOf(l, size, cube, convCube)
   const rows: string[] = [`LUT_3D_SIZE ${size}`]
   for (let i = 0; i < t.length; i += 3) rows.push(`${t[i].toFixed(5)} ${t[i + 1].toFixed(5)} ${t[i + 2].toFixed(5)}`)
   return rows.join('\n') + '\n'
@@ -176,6 +182,54 @@ export function gradeKey(l: Look): string {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+// A picture's numbers in words, from its pixels (BGRA, as Electron gives them): brightness from dark to bright, the mean
+// colour, and how much is clipped.
+export function levels(bgra: Uint8Array): string {
+  const px = new Uint8ClampedArray(bgra)
+  for (let i = 0; i < px.length; i += 4) [px[i], px[i + 2]] = [px[i + 2], px[i]]
+  const { wave, hist, black, white } = measure(px, 1)
+  const n = px.length / 4
+  const at = (share: number) => {
+    let seen = 0
+    return wave.findIndex((c) => (seen += c) >= share * n)
+  }
+  const mean = hist.map((h) => Math.round(h.reduce((s, c, v) => s + c * v, 0) / n))
+  return `brightness (0-255) darkest 1% ${at(0.01)}, quarter ${at(0.25)}, middle ${at(0.5)}, three quarters ${at(0.75)}, brightest 1% ${at(0.99)}; mean red ${mean[0]}, green ${mean[1]}, blue ${mean[2]}; clipped black ${(black * 100).toFixed(1)}%, white ${(white * 100).toFixed(1)}%`
+}
+
+// A grade as Claude gives it: every control, the wheels as a hue (degrees: 0 red, 120 green, 240 blue), a strength and a
+// brightness, the curve as points. Into a Look: kept within the sliders' ranges, controls that do nothing left out.
+export type ClaudeWheel = { hue: number; strength: number; brightness: number }
+export type ClaudeGrade = {
+  exposure: number; contrast: number; highlights: number; shadows: number; brightness: number; temperature: number; tint: number
+  saturation: number; vibrance: number; shadow_wheel: ClaudeWheel; midtone_wheel: ClaudeWheel; highlight_wheel: ClaudeWheel
+  curve: { in: number; out: number }[]
+}
+export function fromClaude(g: ClaudeGrade): Look {
+  const lim = (v: number, lo: number, hi: number) => +Math.min(hi, Math.max(lo, v)).toFixed(3)
+  const wheel = (w: ClaudeWheel): Wheel => {
+    const [a, s] = [(w.hue * Math.PI) / 180, Math.min(1, Math.max(0, w.strength))]
+    return [+(Math.sin(a) * s).toFixed(3) + 0, +(-Math.cos(a) * s).toFixed(3) + 0, lim(w.brightness, -1, 1)]
+  }
+  const pts = new Map(g.curve.map((p) => [lim(p.in, 0, 1), lim(p.out, 0, 1)]))
+  if (!pts.has(0)) pts.set(0, 0)
+  if (!pts.has(1)) pts.set(1, 1)
+  return lookOf({
+    exposure: lim(g.exposure, -2, 2), contrast: lim(g.contrast, 0.6, 1.6), highlights: lim(g.highlights, -1, 1), shadows: lim(g.shadows, -1, 1),
+    bright: lim(g.brightness, -0.3, 0.3), warm: lim(g.temperature, -1, 1), tint: lim(g.tint, -1, 1), sat: lim(g.saturation, 0, 2), vibrance: lim(g.vibrance, -1, 1),
+    lift: wheel(g.shadow_wheel), gamma: wheel(g.midtone_wheel), gain: wheel(g.highlight_wheel), curve: [...pts].sort((a, b) => a[0] - b[0]),
+  }) ?? {}
+}
+// And back, to show Claude the grade a clip already has.
+export function toClaude(l: Look): ClaudeGrade {
+  const wheel = ([x, y, b]: Wheel = [0, 0, 0]): ClaudeWheel => ({ hue: Math.round(((Math.atan2(x, -y) * 180) / Math.PI + 360) % 360), strength: +Math.min(1, Math.hypot(x, y)).toFixed(3), brightness: b })
+  return {
+    exposure: l.exposure ?? 0, contrast: l.contrast ?? 1, highlights: l.highlights ?? 0, shadows: l.shadows ?? 0, brightness: l.bright ?? 0, temperature: l.warm ?? 0, tint: l.tint ?? 0,
+    saturation: l.sat ?? 1, vibrance: l.vibrance ?? 0, shadow_wheel: wheel(l.lift), midtone_wheel: wheel(l.gamma), highlight_wheel: wheel(l.gain),
+    curve: (l.curve ?? [[0, 0], [1, 1]]).map(([i, o]) => ({ in: i, out: o })),
+  }
 }
 
 // The numbers behind the scopes, from RGBA pixels: brightness by column (waveform, 256 levels per column), the three

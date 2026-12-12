@@ -99,11 +99,11 @@ const f3 = (n: number) => n.toFixed(3)
 // A clip's grade: its colour table (shared/grade, the same the preview draws with), written once per grade. The picture
 // goes to 16-bit RGB with the HD (bt709) matrix both ways (ffmpeg's default SD matrix shifted colours) and comes back as
 // full-chroma YUV for the main track, or stays RGB, with its transparency, for an overlay (which goes to RGBA next).
-function lookFilter(look?: Look, rgbOut = false) {
+export function lookFilter(look?: Look, rgbOut = false) {
   if (!graded(look)) return ''
   const dir = join(tmpdir(), 'locco-looks')
   const file = join(dir, `${gradeKey(look)}.cube`)
-  if (!existsSync(file)) (mkdirSync(dir, { recursive: true }), writeFileSync(file, cubeText(look, LUT_SIZE, look.lut ? cubeFor(look.lut) : undefined)))
+  if (!existsSync(file)) (mkdirSync(dir, { recursive: true }), writeFileSync(file, cubeText(look, LUT_SIZE, look.lut ? cubeFor(look.lut) : undefined, look.conv ? cubeFor(look.conv) : undefined)))
   return `,scale=in_color_matrix=bt709,format=${rgbOut ? 'gbrap16le' : 'gbrp16le'},lut3d=file='${file.replace(/'/g, "\\\\'")}':interp=trilinear` + (rgbOut ? '' : ',scale=out_color_matrix=bt709,format=yuv444p16le')
 }
 // Lowering music under speech: a volume that follows duckGain() in shared/timeline, as an ffmpeg expression in the

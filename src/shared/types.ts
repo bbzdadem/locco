@@ -291,12 +291,17 @@ export type Motion = 'push-in' | 'pull-out' | 'pan-left' | 'pan-right'
 // contrast and saturation around 1; warmth (temperature), tint, highlights, shadows and vibrance -1…1. The wheels push
 // the shadows (lift), midtones (gamma) and highlights (gain): x, y on the wheel (-1…1, its hue and strength) and l,
 // their brightness (-1…1). curve is points (0-1 in, 0-1 out) of a curve applied to red, green and blue. lut is a creative
-// look (a .cube file in Locco's luts folder) applied last, lutMix how strongly (0-1, default all the way).
+// look (a .cube file in Locco's luts folder) applied last, lutMix how strongly (0-1, default all the way). conv is the
+// camera's conversion from log to normal colour (also a .cube file), applied first: it belongs to the clip, so copying a
+// grade leaves it alone.
 export type Wheel = [x: number, y: number, l: number]
 export type Look = {
   exposure?: number; warm?: number; tint?: number; bright?: number; contrast?: number; highlights?: number; shadows?: number
-  sat?: number; vibrance?: number; lift?: Wheel; gamma?: Wheel; gain?: Wheel; curve?: [number, number][]; lut?: string; lutMix?: number
+  sat?: number; vibrance?: number; lift?: Wheel; gamma?: Wheel; gain?: Wheel; curve?: [number, number][]; lut?: string; lutMix?: number; conv?: string
 }
+// Asking Claude to grade a clip: its picture (from..to are seconds in the source; none for a still), the grade it has now,
+// what's wanted in words, and a picture whose colours to aim for.
+export type GradeRequest = { ref: Ref; media: 'video' | 'image'; from?: number; to?: number; look: Look; words: string; reference?: Attachment }
 export type Aspect = '9:16' | '4:5' | '1:1' | '16:9'
 // An export: its file, when, and how it was made.
 export type ExportRecord = { file: string; at: number; what?: 'video' | 'part' | 'hook' | 'text'; quality?: 'standard' | 'high'; resolution?: Resolution; fps?: number; range?: [number, number] }

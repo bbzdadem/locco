@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { curveFn, lutLabel } from '../../shared/grade'
-import type { Wheel } from '../../shared/types'
-import { api, errMsg } from './lib'
+import { Sparkles, X } from 'lucide-react'
+import { curveFn, isConversion, LOOK_KEYS, lutLabel } from '../../shared/grade'
+import type { Attachment, ImageItem, Item, VideoItem, Wheel } from '../../shared/types'
+import { api, errMsg, mediaUrl, toAttachments } from './lib'
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v))
 
@@ -81,7 +82,7 @@ export function CurveBox({ value, onChange }: { value?: [number, number][]; onCh
 }
 
 // A creative look (.cube LUT) for a clip: the looks added before, or a new .cube file, which Locco keeps a copy of.
-export function LookPicker({ value, onChange }: { value?: string; onChange: (file?: string) => void }) {
+export function LookPicker({ value, conversion = false, onChange }: { value?: string; conversion?: boolean; onChange: (file?: string) => void }) {
   const [looks, setLooks] = useState<string[]>([])
   const [error, setError] = useState('')
   const input = useRef<HTMLInputElement>(null)
@@ -97,16 +98,112 @@ export function LookPicker({ value, onChange }: { value?: string; onChange: (fil
       setError(errMsg(e))
     }
   }
-  const shown = value && !looks.includes(value) ? [...looks, value] : looks
+  // Conversions are kept out of the looks (on top of a grade they'd ruin it); as a conversion any file can be picked.
+  const fits = conversion ? [...looks.filter(isConversion), ...looks.filter((f) => !isConversion(f))] : looks.filter((f) => !isConversion(f))
+  const shown = value && !fits.includes(value) ? [...fits, value] : fits
   return (
     <div className="flex flex-col gap-1">
-      <select aria-label="Look" value={value ?? ''} className="h-8 rounded-lg border border-line bg-bg px-1.5 text-[13px]"
+      <select aria-label={conversion ? 'Conversion' : 'Look'} value={value ?? ''} className="h-8 rounded-lg border border-line bg-bg px-1.5 text-[13px]"
         onChange={(e) => (e.target.value === '+' ? input.current?.click() : onChange(e.target.value || undefined))}>
         <option value="">None</option>
         {shown.map((f) => <option key={f} value={f}>{lutLabel(f)}{looks.includes(f) ? '' : ' (missing)'}</option>)}
         <option value="+">Add a .cube file…</option>
       </select>
       <input ref={input} type="file" accept=".cube" hidden onChange={(e) => (void add(e.target.files?.[0]), (e.target.value = ''))} />
+      {error && <p className="text-xs text-red-400">{error}</p>}
+    </div>
+  )
+}
+
+// The clip's first step: log footage into normal colour, before the grade. Set by itself when a Pocket 4 clip is added
+// (the camera writes the mode in the file); offered here for clips added before that, or when another one is on.
+type Picture = VideoItem | ImageItem
+type Change = (fn: (it: Item) => void, key?: string) => void
+const convert = (x: Item, file?: string) => {
+  if (file) x.conv = file
+  else delete x.conv
+  // A conversion that was put on as a look would now be applied twice.
+  if (file && x.lut && isConversion(x.lut)) delete x.lut, delete x.lutMix
+}
+export function Conversion({ it, change }: { it: Picture; change: Change }) {
+  const [found, setFound] = useState<{ mode: string; file: string }>()
+  useEffect(() => {
+    if (it.media === 'video') void api.conversionFor(it.ref).then(setFound)
+  }, [it.media, it.ref.file])
+  const other = found && !(it.conv ?? '').includes(`${found.mode} to `)
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="w-full text-xs text-muted">Conversion: log footage into normal colour, before the grade</span>
+      <LookPicker conversion value={it.conv} onChange={(f) => change((x) => convert(x, f))} />
+      {other && (
+        <button type="button" className="self-start text-left text-xs text-fg underline underline-offset-2" onClick={() => change((x) => convert(x, found.file))}>
+          This clip was recorded in {found.mode}. Use its conversion
+        </button>
+      )}
+    </div>
+  )
+}
+
+// Grade with Claude: what you want in words, a picture to match, or both. It sets the controls below; asking again
+// changes the grade that's there. One undo takes it back.
+const PICTURES = 'image/png,image/jpeg,image/webp'
+export function ClaudeGrade({ it, change }: { it: Picture; change: Change }) {
+  const [words, setWords] = useState('')
+  const [reference, setReference] = useState<Attachment>()
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const run = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNote('')
+    try {
+      // Log footage is converted first, or Claude would be grading a grey picture.
+      const base = structuredClone(it) as Item
+      if (!base.conv) {
+        const found = it.media === 'video' ? await api.conversionFor(it.ref) : undefined
+        convert(base, found?.file ?? (base.lut && isConversion(base.lut) ? base.lut : undefined))
+      }
+      const { look, note } = await api.gradeWithClaude({ ref: it.ref, media: it.media, ...(it.media === 'video' && { from: it.in, to: it.out }), look: base, words, reference })
+      change((x) => {
+        if (!x) return // deleted while Claude was looking
+        convert(x, base.conv)
+        for (const k of LOOK_KEYS) if (k !== 'lut' && k !== 'lutMix') delete x[k]
+        Object.assign(x, look)
+      })
+      setNote(note)
+      setWords('')
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="w-full text-xs text-muted">Grade with Claude</span>
+      <textarea aria-label="What the grade should look like" rows={2} value={words} disabled={busy} onChange={(e) => setWords(e.target.value)}
+        onKeyDown={(e) => (e.stopPropagation(), e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), void run()))}
+        placeholder={note ? 'Change something: less orange, darker shadows…' : 'Cosy Christmas evening, warm lights, natural skin…'}
+        className="resize-none rounded-lg border border-line bg-bg px-2 py-1.5 text-[13px] placeholder:text-faint" />
+      <div className="flex items-center gap-1.5">
+        <button type="button" disabled={busy} onClick={() => void run()} title="Sends a few small frames of this clip to Anthropic, on your Claude key"
+          className="inline-flex h-7 items-center gap-1.5 rounded-full bg-fg px-3 text-xs font-medium text-bg disabled:opacity-50"><Sparkles size={12} /> {busy ? 'Looking at the clip…' : 'Grade'}</button>
+        {reference ? (
+          <button type="button" disabled={busy} title="Remove the reference picture" onClick={() => setReference(undefined)} className="inline-flex h-7 items-center gap-1 rounded-full bg-raised pr-2 pl-1 text-xs text-muted hover:text-fg">
+            <img src={mediaUrl(reference)} alt="Reference" className="h-5 w-8 rounded-full object-cover" /> <X size={11} /></button>
+        ) : (
+          <button type="button" disabled={busy} title="A picture whose colours you like" onClick={() => input.current?.click()} className="h-7 rounded-full bg-raised px-3 text-xs text-muted hover:text-fg">Match a picture…</button>
+        )}
+        <input ref={input} type="file" accept={PICTURES} hidden onChange={(e) => {
+          const files = [...(e.target.files ?? [])]
+          e.target.value = ''
+          void toAttachments(files, PICTURES).then((a) => setReference(a[0]), (err) => setError(errMsg(err)))
+        }} />
+      </div>
+      {note && <p className="text-xs text-muted">{note}</p>}
       {error && <p className="text-xs text-red-400">{error}</p>}
     </div>
   )

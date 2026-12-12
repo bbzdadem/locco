@@ -10,11 +10,11 @@ import { createHash } from 'node:crypto'
 import { app } from 'electron'
 import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { copyFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { type Cube, lutLabel, parseCube } from '../shared/grade'
+import { type Cube, isConversion, lutLabel, parseCube } from '../shared/grade'
 import { basename, extname, join } from 'node:path'
-import type { Attachment } from '../shared/types'
+import type { Attachment, Ref } from '../shared/types'
 import { dirs, getSetting, setSetting } from './db'
-import { mimeOf } from './media'
+import { mimeOf, pathOf } from './media'
 import { ffmpeg, probe, run, runProgress } from './series'
 
 export const lutPath = () => join(dirs.root, 'dlog.cube')
@@ -70,6 +70,21 @@ export async function cloneIn(path: string): Promise<string> {
   const to = join(dirs.media, file)
   if (!existsSync(to)) await run('/bin/cp', ['-c', path, to]).catch(() => copyFile(path, to))
   return file
+}
+
+// The conversion a clip needs, from the recording mode DJI's Pocket 4 cameras write in the file ("D-Log", "D-Log2"): the
+// newest plain (not vivid) LUT for that mode. Nothing for other cameras: their log isn't the same, so it's picked by hand.
+const conversions = new Map<string, string>()
+export async function conversionFor(ref: Ref): Promise<{ mode: string; file: string } | undefined> {
+  if (!conversions.has(ref.file)) {
+    const head: string = await run(ffmpeg(), ['-hide_banner', '-i', pathOf(ref)]).then(() => '', (e) => String(e.stderr ?? ''))
+    conversions.set(ref.file, /Osmo ?Pocket ?4/i.test(head) && !/locco: from D-Log/.test(head) ? (/ColorGammaSxS\s*:\s*(D-Log ?2?)\s*$/im.exec(head)?.[1].replace(' ', '') ?? '') : '')
+  }
+  const mode = conversions.get(ref.file)
+  if (!mode) return
+  const version = (f: string) => +(/ V(\d+(?:\.\d+)?)/.exec(f)?.[1] ?? 0)
+  const file = listLooks().filter((f) => isConversion(f) && f.includes(`${mode} to `) && !/vivid/i.test(f)).sort((a, b) => version(b) - version(a))[0]
+  return file ? { mode, file } : undefined
 }
 
 // Is this log footage? 10-bit, not tagged HLG or PQ (HDR), and not one locco already converted (marked in its comment).

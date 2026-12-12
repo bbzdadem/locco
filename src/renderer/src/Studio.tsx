@@ -10,7 +10,7 @@ import { adVersions } from '../../shared/ads'
 import type { Aspect, Attachment, EditProject, Episode, ExportRecord, Item, KeyProp, Look, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
 import { isAudio, isVideo } from './Create'
 import { api, errMsg, load, mediaUrl, save, toAttachments } from './lib'
-import { ColourWheel, CurveBox, LookPicker } from './Grading'
+import { ClaudeGrade, ColourWheel, Conversion, CurveBox, LookPicker } from './Grading'
 import { Player } from './Player'
 import { Scopes, type ScopeSource } from './Scopes'
 import { allTasks, clipOf, fileOf, getSnapshot, loadAll, synced, type Tasks, updateSeries } from './seriesStore'
@@ -638,6 +638,9 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   async function add(m: Media, t = time, track?: Track) {
     const id = crypto.randomUUID()
     const src = m.media === 'image' ? 0 : await api.mediaSeconds(m.ref)
+    // Log footage from a camera that says so gets its conversion to normal colour right away.
+    const log = m.media === 'video' ? await api.conversionFor(m.ref).catch(() => undefined) : undefined
+    const conv = log && { conv: log.file }
     // Past the end of the video nothing is seen or heard (and the playhead rests there after playing): a sound or overlay
     // added there is pulled back so it ends with the video.
     const end = videoEnd(current.current)
@@ -646,7 +649,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       // On an overlay track a picture or clip sits where it's dropped, a third of the way down, 40% wide.
       if (m.media !== 'audio' && track?.kind === 'video' && track.id !== MAIN) {
         const base = { id, track: track.id, start: +t.toFixed(3), label: m.label, ref: m.ref, x: 0.5, y: 0.33, scale: 0.4 }
-        x.items.push(m.media === 'image' ? { ...base, media: 'image', duration: 3 } : { ...base, media: 'video', source: src, in: 0, out: src || 5, speed: 1, hold: 0, sound: false, volume: 1 })
+        x.items.push(m.media === 'image' ? { ...base, media: 'image', duration: 3 } : { ...base, ...conv, media: 'video', source: src, in: 0, out: src || 5, speed: 1, hold: 0, sound: false, volume: 1 })
         return
       }
       if (m.media !== 'audio') {
@@ -654,7 +657,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
         const main = x.items.filter((it) => it.track === MAIN)
         main.splice(at, 0, m.media === 'image'
           ? { id, track: MAIN, start: 0, label: m.label, ref: m.ref, media: 'image', duration: 3, pan: 0, zoom: 1 }
-          : { id, track: MAIN, start: 0, label: m.label, ref: m.ref, media: 'video', source: src, in: 0, out: src || 5, speed: 1, pan: 0, zoom: 1, hold: 0, sound: true, volume: 1 })
+          : { id, track: MAIN, start: 0, label: m.label, ref: m.ref, ...conv, media: 'video', source: src, in: 0, out: src || 5, speed: 1, pan: 0, zoom: 1, hold: 0, sound: true, volume: 1 })
         x.items = [...main, ...x.items.filter((it) => it.track !== MAIN)]
         return
       }
@@ -1596,6 +1599,8 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
       {(it.media === 'video' || it.media === 'image') && (
         <Group on={tab} title="Colour">
         <div className="flex flex-col gap-3">
+          <Conversion key={`${it.id}-conv`} it={it} change={change} />
+          <ClaudeGrade key={`${it.id}-claude`} it={it} change={change} />
           {([
             ['Light', [['exposure', 'Exposure', -2, 2, 0], ['contrast', 'Contrast', 0.6, 1.6, 1], ['highlights', 'Highlights', -1, 1, 0], ['shadows', 'Shadows', -1, 1, 0], ['bright', 'Brightness', -0.3, 0.3, 0]]],
             ['White balance', [['warm', 'Temperature', -1, 1, 0], ['tint', 'Tint', -1, 1, 0]]],

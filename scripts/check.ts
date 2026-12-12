@@ -4,7 +4,7 @@ import { buildInput, fill, resolveMentions, slotLabel, slotsOf, type Refs } from
 import { generators, isEleven, MEDIA_MODELS } from '../src/shared/models'
 import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
-import { cubeText, curveFn, gradeKey, gradePixel, graded, lookOf, lutLabel, lutOf, measure, parseCube, sampleCube, wheelRgb } from '../src/shared/grade'
+import { cubeText, curveFn, fromClaude, gradeKey, gradePixel, graded, isConversion, levels, lookOf, lutLabel, lutOf, measure, parseCube, sampleCube, toClaude, wheelRgb } from '../src/shared/grade'
 import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
 
@@ -329,6 +329,27 @@ function upgradeForCheck() {
   assert.throws(() => parseCube('LUT_3D_SIZE 2\n0 0 0'), /isn’t a 3D LUT/)
   // A look without strength, or at none, is no look; the look's name drops the saved file's code.
   assert.equal(lookOf({ lutMix: 0.5 }), undefined)
+  // A conversion runs before the grade (shift rotates red, green and blue): saturation 0 after it is grey, and a push to
+  // one channel lands on the converted colour.
+  const plain = gradePixel({ conv: 'c.cube' }, 0.9, 0.3, 0.1, undefined, undefined, shift)
+  assert.ok(near(plain, gradePixel({ lut: 'shift.cube' }, 0.9, 0.3, 0.1, undefined, shift)))
+  assert.ok(near(gradePixel({ conv: 'c.cube', warm: 0.5 }, 0.9, 0.3, 0.1, undefined, undefined, shift), gradePixel({ warm: 0.5 }, ...plain)), 'conversion first')
+  assert.deepEqual(lookOf({ conv: 'c.cube' }), { conv: 'c.cube' })
+  assert.notEqual(gradeKey({ conv: 'a.cube' }), gradeKey({ lut: 'a.cube' }))
+  assert.ok(isConversion('DJI OSMO Pocket 4P D-Log to Rec.709 V2.0 size33-d029a958.cube') && !isConversion('Teal Orange-0123abcd.cube'))
+  // Claude's grade: hue 0 is the wheel's red, values are kept in range, neutral ones left out, and it survives a round trip.
+  const none = { hue: 0, strength: 0, brightness: 0 }
+  const flat = { exposure: 0, contrast: 1, highlights: 0, shadows: 0, brightness: 0, temperature: 0, tint: 0, saturation: 1, vibrance: 0, shadow_wheel: none, midtone_wheel: none, highlight_wheel: none, curve: [{ in: 0, out: 0 }, { in: 1, out: 1 }] }
+  assert.deepEqual(fromClaude(flat), {})
+  const red = wheelRgb(fromClaude({ ...flat, shadow_wheel: { hue: 0, strength: 1, brightness: 0 } }).lift)
+  const blue = wheelRgb(fromClaude({ ...flat, gain: 0, highlight_wheel: { hue: 240, strength: 1, brightness: 0 } } as typeof flat).gain)
+  assert.ok(red[0] > 0.5 && red[1] < 0 && red[2] < 0 && blue[2] > 0.5 && blue[0] < 0, 'hues match the wheel')
+  assert.equal(fromClaude({ ...flat, exposure: 9 }).exposure, 2)
+  const back = fromClaude({ ...flat, temperature: 0.3, midtone_wheel: { hue: 30, strength: 0.4, brightness: 0.1 }, curve: [{ in: 0.5, out: 0.6 }] })
+  assert.deepEqual(back.curve, [[0, 0], [0.5, 0.6], [1, 1]])
+  const again = fromClaude(toClaude(back))
+  assert.ok(Math.abs(again.gamma![0] - back.gamma![0]) < 0.01 && again.warm === 0.3)
+  assert.match(levels(new Uint8Array([0, 0, 255, 255])), /mean red 255, green 0, blue 0/)
   assert.equal(lookOf({ lut: 'x.cube', lutMix: 0 }), undefined)
   assert.notEqual(gradeKey({ lut: 'a-0123abcd.cube' }), gradeKey({ lut: 'b-0123abcd.cube' }))
   assert.equal(lutLabel('Kodak 2383-0123abcd.cube'), 'Kodak 2383')

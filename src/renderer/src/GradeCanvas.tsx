@@ -8,11 +8,16 @@ import type { Look } from '../../shared/types'
 const VS = `#version 300 es
 in vec2 p; out vec2 uv;
 void main() { uv = vec2(p.x + 1.0, 1.0 - p.y) * 0.5; gl_Position = vec4(p, 0.0, 1.0); }`
+// The browser cuts 10-bit video to 8 bits by dropping the last two, which takes 3/8 of a level off brightness and both
+// colour channels on average: a faint green cast that converting log footage then stretches until it shows. LOST is
+// that loss as RGB (bt709), put back before the table. Only for clips with a conversion: log is 10-bit, and others
+// aren't stretched enough to see it.
+const LOST = [1.11, 0.16, 1.23].map((v) => v / 255)
 const FS = `#version 300 es
 precision highp float; precision highp sampler3D;
-uniform sampler2D src; uniform sampler3D lut; in vec2 uv; out vec4 o;
+uniform sampler2D src; uniform sampler3D lut; uniform vec3 lost; in vec2 uv; out vec4 o;
 const float N = ${LUT_SIZE}.0;
-void main() { vec4 c = texture(src, uv); o = vec4(texture(lut, c.rgb * ((N - 1.0) / N) + 0.5 / N).rgb, c.a); }`
+void main() { vec4 c = texture(src, uv); o = vec4(texture(lut, (c.rgb + lost) * ((N - 1.0) / N) + 0.5 / N).rgb, c.a); }`
 
 // A creative look's .cube table, fetched once per file (none if it's missing: the preview then leaves the look out,
 // and the export says it's missing).
@@ -28,7 +33,7 @@ export function GradeCanvas({ look, source, style, className, onCanvas }: {
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
   // Set up once; a new grade only uploads a new table (setLut) and redraws.
-  const setLut = useRef<(l: Look, cube?: Cube) => void>(() => {})
+  const setLut = useRef<(l: Look, cube?: Cube, conv?: Cube) => void>(() => {})
   const src = useRef(source)
   src.current = source
   const key = gradeKey(look)
@@ -62,11 +67,13 @@ export function GradeCanvas({ look, source, style, className, onCanvas }: {
       gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     }
     tex(1, gl.TEXTURE_3D)
+    const lost = gl.getUniformLocation(prog, 'lost')
     let last = ''
-    setLut.current = (l, cube) => {
+    setLut.current = (l, cube, conv) => {
       gl.activeTexture(gl.TEXTURE1)
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB16F, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0, gl.RGB, gl.FLOAT, lutOf(l, LUT_SIZE, cube))
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB16F, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0, gl.RGB, gl.FLOAT, lutOf(l, LUT_SIZE, cube, conv))
       gl.activeTexture(gl.TEXTURE0)
+      gl.uniform3fv(lost, l.conv ? LOST : [0, 0, 0])
       last = ''
     }
     tex(0, gl.TEXTURE_2D)
@@ -96,7 +103,7 @@ export function GradeCanvas({ look, source, style, className, onCanvas }: {
   useEffect(() => {
     let live = true
     setLut.current(look)
-    if (look.lut) void cubeOf(look.lut).then((c) => live && c && setLut.current(look, c))
+    if (look.lut || look.conv) void Promise.all([look.lut, look.conv].map((f) => f ? cubeOf(f) : undefined)).then(([c, v]) => live && setLut.current(look, c, v))
     return () => void (live = false)
   }, [key])
   return <canvas ref={(c) => ((ref.current = c), onCanvas?.(c))} style={style} className={className} />

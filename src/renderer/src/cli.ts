@@ -26,6 +26,8 @@ async function build(cut: Cut) {
   const audioTrack = p.tracks.find((t) => t.kind === 'audio')!
   const item = (x: Partial<Item>) => ({ id: crypto.randomUUID(), start: 0, ...x }) as Item
   p.items = cut.clips.map(({ file, ...c }) => item({ track: MAIN, label: 'Clip', media: 'video', ref: { kind: 'media', file }, speed: 1, sound: true, ...c }))
+  // Log footage gets its conversion, unless the cut list says otherwise (conv, or a look of its own).
+  for (const it of p.items) if (it.media === 'video' && it.conv === undefined && !it.lut) it.conv = (await api.conversionFor(it.ref))?.file
   Object.assign(p, layout(p))
   for (const t of cut.texts ?? []) p.items.push(item({ track: textTrack, label: 'Text', style: 'title', position: 'top', ...t }))
   if (cut.music) {

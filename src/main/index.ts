@@ -4,7 +4,7 @@ import { copyFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { chatModel, ELEVEN_VOICES, setElevenVoices } from '../shared/models'
-import type { Attachment, Character, ChatEvent, EditProject, GenerateRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings } from '../shared/types'
+import type { Attachment, Character, ChatEvent, EditProject, GenerateRequest, GradeRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings } from '../shared/types'
 import {
   cancelCall, deleteChat, deleteProject, enhancePrompt, exportMarkdown, getMessages, listChats, listProjects, moveChat, pinChat, regenerate,
   renameChat, runCall, saveProject, searchChats, send, stopChat,
@@ -12,8 +12,9 @@ import {
 import { dirs, getSetting, openDb, setSetting, usage } from './db'
 import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProjects as listEdits, listVersions, renderProject, saveProject as saveEdit, saveVersion, sound, SOUNDS, thumb, waveform, wordsIn } from './editor'
 import { cliArgs, runCli } from './cli'
-import { addLook, clearLut, importVideo, listLooks, lutName, seedLooks, setLut } from './footage'
+import { addLook, clearLut, conversionFor, importVideo, listLooks, lutName, seedLooks, setLut } from './footage'
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
+import { gradeWithClaude } from './grading'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
 import { credits, setKey } from './kie'
 import { mimeOf, pathOf, saveUpload } from './media'
@@ -241,6 +242,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('footage:import', (e, path: string) => importVideo(path, (done) => e.sender.send('footage:progress', { path, done })))
   ipcMain.handle('looks:add', (_e, name: string, text: string) => addLook(name, text))
   ipcMain.handle('looks:list', () => listLooks())
+  ipcMain.handle('looks:conversion', (_e, ref: Ref) => conversionFor(ref))
+  ipcMain.handle('looks:claude', (_e, req: GradeRequest) => gradeWithClaude(req))
   ipcMain.handle('settings:lut', async (_e, name: string | null, text?: string) => (name ? await setLut(name, text ?? '') : await clearLut(), settings()))
   ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(pathOf(ref)))
   // Which of these files are gone (moved to the Trash, say), as kind/file.
