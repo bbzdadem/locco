@@ -1,7 +1,7 @@
 // The Edit section: editing projects, thumbnails for the timeline, and the ffmpeg export of a whole project.
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { accessSync, constants, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFile, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cubeText, gradeKey, graded, LUT_SIZE } from '../shared/grade'
@@ -11,7 +11,7 @@ import type { EditProject, Key, Keys, Look, ProjectRender, Ref, Transition } fro
 import { db, dirs } from './db'
 import { taskInfo } from './kie'
 import { generate } from './tasks'
-import { pathOf } from './media'
+import { driveOf, pathOf } from './media'
 import { ffmpeg, probe, run, runProgress, STRIP } from './series'
 
 export const listProjects = () =>
@@ -170,6 +170,21 @@ function framing(c: ProjectRender['main'][number], from: string, to: string, W: 
   return `[${from}]${flip}scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-${W})*${px}:(ih-${H})*${py}[${to}]`
 }
 
+// Where an export and its working files are written: on the external drive its clips are on, if any (in "Locco exports",
+// with a link in the media folder), so a long export doesn't need room on the Mac. A drive that can't be written to is skipped.
+function exportDir(req: ProjectRender): string {
+  const drive = !req.preview && [...req.main, ...req.overlays].map((c) => driveOf(pathOf(c.ref))).find(Boolean)
+  if (!drive) return dirs.media
+  const dir = join(drive, 'Locco exports')
+  try {
+    mkdirSync(dir, { recursive: true })
+    accessSync(dir, constants.W_OK)
+    return dir
+  } catch {
+    return dirs.media
+  }
+}
+
 // Text pictures are made fresh for each render and deleted after it; two renders at once can share one (they're stored by
 // content), so a picture goes only when no render still uses it.
 const textsInUse = new Map<string, number>()
@@ -177,7 +192,7 @@ export async function renderProject(req: ProjectRender, onProgress: (done: numbe
   const texts = [...new Set(req.texts.map((t) => pathOf(t.ref)))]
   texts.forEach((f) => textsInUse.set(f, (textsInUse.get(f) ?? 0) + 1))
   try {
-    return await renderOnce(req, onProgress)
+    return await renderOnce(req, onProgress, exportDir(req))
   } finally {
     for (const f of texts) {
       const left = (textsInUse.get(f) ?? 1) - 1
@@ -195,10 +210,10 @@ export async function renderProject(req: ProjectRender, onProgress: (done: numbe
 // clips at once.
 // `part` marks one such batch: video track only, kept near-lossless with uncompressed sound, and `after` is the transition
 // into the clip that follows it (for a dip through black or white across the batch's end).
-async function renderOnce(req: ProjectRender, onProgress: (done: number) => void, part?: { after?: Transition }): Promise<string> {
+async function renderOnce(req: ProjectRender, onProgress: (done: number) => void, dir: string, part?: { after?: Transition }): Promise<string> {
   if (!req.main.length) throw new Error('Put at least one clip on the video track first.')
   const gone = [...req.main, ...req.overlays, ...req.audio].find((x) => !existsSync(pathOf(x.ref)))
-  if (gone) throw new Error(`A file this edit uses is missing (${gone.ref.file}); it may have been moved to the Trash. Put it back, or delete the clip marked missing.`)
+  if (gone) throw new Error(`A file this edit uses is missing (${gone.ref.file}). If it’s on an external drive, connect the drive. If it was moved to the Trash, put it back, or delete the clip marked missing.`)
   const [W, H] = sizeOf(req.aspect, req.resolution)
   const fps = req.fps || 30
   const bg = /^#[0-9a-f]{6}$/i.test(req.background) ? req.background : '#000000'
@@ -220,8 +235,8 @@ async function renderOnce(req: ProjectRender, onProgress: (done: number) => void
       const at = g[0].start
       const len = g.at(-1)!.start + g.at(-1)!.length - at
       const after = groups[k + 1]?.[0].transition
-      temps.push(join(dirs.media, await renderOnce({ ...req, name: 'part', main: g.map((c) => ({ ...c, start: +(c.start - at).toFixed(3) })), overlays: [], texts: [], audio: [], normalize: false, range: undefined },
-        (f) => onProgress((0.6 * (done + f * len)) / total), { after }).catch(async (e) => (await Promise.all(temps.map((t) => unlink(t).catch(() => {}))), Promise.reject(e)))))
+      temps.push(join(dir, await renderOnce({ ...req, name: 'part', main: g.map((c) => ({ ...c, start: +(c.start - at).toFixed(3) })), overlays: [], texts: [], audio: [], normalize: false, range: undefined },
+        (f) => onProgress((0.6 * (done + f * len)) / total), dir, { after }).catch(async (e) => (await Promise.all(temps.map((t) => unlink(t).catch(() => {}))), Promise.reject(e)))))
       done += len
     }
     const list = join(dirs.media, `parts-${randomUUID()}.txt`)
@@ -337,8 +352,8 @@ async function renderOnce(req: ProjectRender, onProgress: (done: number) => void
   const safe = req.name.replace(/[^a-z0-9-]+/gi, '-').slice(0, 60) || 'edit'
   if (part) {
     const file = `part-${randomUUID()}.mkv`
-    args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-c:a', 'pcm_s16le', join(dirs.media, file))
-    await runProgress(args, total, onProgress, 45 * 60_000).catch((e) => (unlink(join(dirs.media, file)).catch(() => {}), exportError(e)))
+    args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-c:a', 'pcm_s16le', join(dir, file))
+    await runProgress(args, total, onProgress, 45 * 60_000).catch((e) => (unlink(join(dir, file)).catch(() => {}), exportError(e)))
     return file
   }
   const file = req.preview ? `preview-${safe}.mp4` : `${safe}-${Date.now()}.mp4`
@@ -348,9 +363,10 @@ async function renderOnce(req: ProjectRender, onProgress: (done: number) => void
   const high = req.quality === 'high'
   args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', '[aout]', ...(from > 0 ? ['-ss', f3(from)] : []), '-to', f3(to),
     '-c:v', 'libx264', '-preset', req.preview ? 'ultrafast' : high ? 'medium' : 'veryfast', '-crf', req.preview ? '28' : high ? '16' : '20',
-    '-c:a', 'aac', '-b:a', high ? '256k' : '160k', ...STRIP, '-movflags', '+faststart', join(dirs.media, file))
+    '-c:a', 'aac', '-b:a', high ? '256k' : '160k', ...STRIP, '-movflags', '+faststart', join(dir, file))
   try {
-    await runProgress(args, to - from, (f) => onProgress(temps.length ? 0.6 + 0.4 * f : f), 45 * 60_000).catch(exportError)
+    await runProgress(args, to - from, (f) => onProgress(temps.length ? 0.6 + 0.4 * f : f), 45 * 60_000).catch((e) => (unlink(join(dir, file)).catch(() => {}), exportError(e)))
+    if (dir !== dirs.media) await symlink(join(dir, file), join(dirs.media, file))
   } finally {
     await Promise.all(temps.map((t) => unlink(t).catch(() => {})))
   }

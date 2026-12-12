@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeTheme, protocol, safeStorage, session, shell, systemPreferences } from 'electron'
-import { createReadStream, existsSync } from 'node:fs'
+import { createReadStream, existsSync, realpathSync } from 'node:fs'
 import { copyFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -249,8 +249,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('looks:measure', (_e, clip: ClipRange & { conv?: string }) => measureClip(clip))
   ipcMain.handle('looks:claude', (_e, req: GradeRequest) => gradeWithClaude(req))
   ipcMain.handle('settings:lut', async (_e, name: string | null, text?: string) => (name ? await setLut(name, text ?? '') : await clearLut(), settings()))
-  ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(pathOf(ref)))
-  // Which of these files are gone (moved to the Trash, say), as kind/file.
+  ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(existsSync(pathOf(ref)) ? realpathSync(pathOf(ref)) : pathOf(ref)))
+  // Which of these files are gone (moved to the Trash, or on a drive that isn't connected), as kind/file.
   ipcMain.handle('files:missing', (_e, refs: Ref[]) => refs.filter((r) => !existsSync(pathOf(r))).map((r) => `${r.kind}/${r.file}`))
   ipcMain.handle('window:fullScreen', (_e, on: boolean) => win?.setFullScreen(on))
   // A text file the user saves where they like (an edit's captions as .srt).

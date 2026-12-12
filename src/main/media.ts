@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { Attachment, Ref } from '../shared/types'
@@ -16,6 +16,15 @@ const extOf = (mime: string | null) => Object.entries(MIME).find(([, m]) => m ==
 export const pathOf = (ref: Ref) => {
   if (ref.kind !== 'media' && ref.kind !== 'uploads') throw new Error('Not a locco file.')
   return join(dirs[ref.kind], basename(ref.file))
+}
+
+// The external drive a file is on (/Volumes/Name), links followed; none for the Mac's own disk or a file that isn't there.
+export const driveOf = (path: string) => {
+  try {
+    return /^\/Volumes\/[^/]+/.exec(realpathSync(path))?.[0]
+  } catch {
+    return undefined
+  }
 }
 
 // Attachments are stored by content hash, so the same file dropped twice is kept once.

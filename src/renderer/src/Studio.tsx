@@ -947,7 +947,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       {missing.size > 0 && (
         <p className="mx-4 mb-2 flex items-center gap-2 rounded-xl bg-raised px-3 py-2 text-[13px] text-danger">
           <TriangleAlert size={14} className="shrink-0" />
-          {missing.size === 1 ? 'A file' : `${missing.size} files`} this edit uses {missing.size === 1 ? 'is' : 'are'} missing, probably moved to the Trash from Create. Put {missing.size === 1 ? 'it' : 'them'} back from the Trash, or delete the clips marked missing.
+          {missing.size === 1 ? 'A file' : `${missing.size} files`} this edit uses {missing.size === 1 ? 'is' : 'are'} missing. On an external drive? Connect it, then click back into Locco. Moved to the Trash? Put {missing.size === 1 ? 'it' : 'them'} back, or delete the clips marked missing.
         </p>
       )}
       {error && <p className="mx-4 mb-2 flex items-center gap-2 rounded-xl bg-raised px-3 py-2 text-[13px] text-danger"><TriangleAlert size={14} /> {error}<button type="button" className="ml-auto" onClick={() => setError('')}><X size={14} /></button></p>}
@@ -1745,7 +1745,7 @@ function Tips() {
           {keys.map(([k, v]) => [<dt key={k} className="font-medium whitespace-nowrap tabular-nums">{k}</dt>, <dd key={v} className="text-muted">{v}</dd>])}
         </dl>
       </details>
-      <p className="flex items-center gap-1.5 text-xs text-faint"><FolderOpen size={12} /> Exports are saved with your media; Show in Finder opens the file.</p>
+      <p className="flex items-center gap-1.5 text-xs text-faint"><FolderOpen size={12} /> Exports are saved with your media, or in “Locco exports” on the external drive your clips are on. Show in Finder opens the file.</p>
     </div>
   )
 }

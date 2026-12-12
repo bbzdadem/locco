@@ -1,6 +1,9 @@
 // Your own videos, brought in by path (never read into memory: camera files run to many GB). On the Mac's own disk the
 // copy is a clone (cp -c; Node's clone flag quietly does a full copy on macOS): instant, and no extra space until one
-// of the two changes. Drives that can't clone (exFAT) get a plain copy.
+// of the two changes. A video on an external drive isn't copied: the media folder gets a link to it, which everything else
+// (preview, thumbnails, export) follows, so the drive has to be connected to work on it. Camera cards are copied, since
+// they get wiped.
+// ponytail: a link holds the file's path, so moving or renaming the original (or the drive) breaks it; add relinking if that happens.
 //
 // D-Log: with a LUT chosen in Settings, 10-bit video without HDR tags is taken as log footage (DJI's D-Log M is 10-bit;
 // its HLG mode says so in the file's colour tags) and converted to normal colour once, on import, through the LUT.
@@ -9,12 +12,12 @@
 import { createHash } from 'node:crypto'
 import { app } from 'electron'
 import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
-import { copyFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, realpath, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { type Cube, isConversion, lutLabel, parseCube } from '../shared/grade'
 import { basename, extname, join } from 'node:path'
 import type { Attachment, Ref } from '../shared/types'
 import { dirs, getSetting, setSetting } from './db'
-import { mimeOf, pathOf } from './media'
+import { driveOf, mimeOf, pathOf } from './media'
 import { ffmpeg, probe, run, runProgress } from './series'
 
 export const lutPath = () => join(dirs.root, 'dlog.cube')
@@ -68,7 +71,10 @@ const keyOf = async (path: string) => {
 export async function cloneIn(path: string): Promise<string> {
   const file = (await keyOf(path)) + (extname(path).toLowerCase() || '.mp4')
   const to = join(dirs.media, file)
-  if (!existsSync(to)) await run('/bin/cp', ['-c', path, to]).catch(() => copyFile(path, to))
+  if (existsSync(to)) return file
+  const drive = driveOf(path)
+  if (drive && !existsSync(join(drive, 'DCIM'))) await symlink(await realpath(path), to)
+  else await run('/bin/cp', ['-c', path, to]).catch(() => copyFile(path, to))
   return file
 }
 
@@ -76,6 +82,7 @@ export async function cloneIn(path: string): Promise<string> {
 // newest plain (not vivid) LUT for that mode. Nothing for other cameras: their log isn't the same, so it's picked by hand.
 const conversions = new Map<string, string>()
 export async function conversionFor(ref: Ref): Promise<{ mode: string; file: string } | undefined> {
+  if (!existsSync(pathOf(ref))) return
   if (!conversions.has(ref.file)) {
     const head: string = await run(ffmpeg(), ['-hide_banner', '-i', pathOf(ref)]).then(() => '', (e) => String(e.stderr ?? ''))
     conversions.set(ref.file, /Osmo ?Pocket ?4/i.test(head) && !/locco: from D-Log/.test(head) ? (/ColorGammaSxS\s*:\s*(D-Log ?2?)\s*$/im.exec(head)?.[1].replace(' ', '') ?? '') : '')
