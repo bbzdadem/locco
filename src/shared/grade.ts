@@ -199,6 +199,56 @@ export function levels(bgra: Uint8Array): string {
   return `brightness (0-255) darkest 1% ${at(0.01)}, quarter ${at(0.25)}, middle ${at(0.5)}, three quarters ${at(0.75)}, brightest 1% ${at(0.99)}; mean red ${mean[0]}, green ${mean[1]}, blue ${mean[2]}; clipped black ${(black * 100).toFixed(1)}%, white ${(white * 100).toFixed(1)}%`
 }
 
+// What matching needs to know about a clip, from the RGB pixels of a few frames (converted, ungraded): its middle, bright
+// and brightest tones (0-1), and the mean colour of what should be grey (stone, snow, coats), if there's enough of that.
+export type Tone = { mid: number; high: number; top: number; grey?: [number, number, number] }
+export function toneOf(rgb: Uint8Array): Tone {
+  const n = rgb.length / 3
+  const hist = new Uint32Array(256)
+  const grey = [0, 0, 0]
+  let greys = 0
+  for (let i = 0; i < rgb.length; i += 3) {
+    const [r, g, b] = [rgb[i], rgb[i + 1], rgb[i + 2]]
+    const y = luma(r, g, b)
+    hist[Math.round(y)]++
+    if (y > 38 && y < 230 && Math.max(r, g, b) - Math.min(r, g, b) < 0.18 * y) (greys++, (grey[0] += r), (grey[1] += g), (grey[2] += b))
+  }
+  const at = (share: number) => {
+    let seen = 0
+    return hist.findIndex((c) => (seen += c) >= share * n) / 255
+  }
+  return { mid: at(0.5), high: at(0.9), top: at(0.99), ...(greys > 0.05 * n && { grey: grey.map((v) => v / greys / 255) as [number, number, number] }) }
+}
+// How much to move a clip's exposure, temperature and tint so it sits with another. The greys are brought to the same
+// colour; brightness changes only as far as the middle and the bright tones agree on (a shot full of dark coats has a dark middle
+// but the same bright tones), three quarters of that, and never so far that the brightest tones clip. Light more than 1.2 stops apart is taken for another scene (night after day), which
+// shouldn't be evened out: far, and its exposure is left alone.
+// ponytail: whole-frame measuring; compare faces or use Claude if it misjudges.
+export function matchTone(to: Tone, clip: Tone): { exposure: number; warm: number; tint: number; far: boolean } {
+  const apart = (k: 'mid' | 'high') => 2.2 * Math.log2(Math.max(0.02, to[k]) / Math.max(0.02, clip[k]))
+  const [m, h] = [apart('mid'), apart('high')]
+  const stops = m * h <= 0 ? 0 : Math.sign(m) * Math.min(Math.abs(m), Math.abs(h))
+  const far = Math.abs(stops) > 1.2
+  const room = Math.max(0, 2.2 * Math.log2(Math.max(to.top, 0.9) / Math.max(0.02, clip.top)))
+  let [warm, tint] = [0, 0]
+  if (to.grey && clip.grey) {
+    // gradePixel's white balance as ratios to green: ln(r/g) moves by .10 warm + .15 tint, ln(b/g) by -.14 warm + .15 tint.
+    const [a, b] = [0, 2].map((c) => Math.log(to.grey![c] / to.grey![1]) - Math.log(clip.grey![c] / clip.grey![1]))
+    warm = (a - b) / 0.24
+    tint = (a - 0.1 * warm) / 0.15
+  }
+  const lim = (v: number, m: number) => +Math.min(m, Math.max(-m, v)).toFixed(3) + 0
+  return { exposure: far ? 0 : lim(Math.min(0.75 * stops, room), 1), warm: lim(warm, 0.5), tint: lim(tint, 0.5), far }
+}
+// A clip's grade when it's matched to another: that one's grade, with the clip's own correction added.
+export function matchedLook(look: Look, to: Tone, clip: Tone): { look: Look; far: boolean } {
+  const { far, ...by } = matchTone(to, clip)
+  const own = structuredClone(Object.fromEntries(LOOK_KEYS.map((k) => [k, look[k]]).filter(([, v]) => v !== undefined))) as Look
+  const add = (k: 'exposure' | 'warm' | 'tint', m: number) => (own[k] = +Math.min(m, Math.max(-m, (look[k] ?? 0) + by[k])).toFixed(3))
+  add('exposure', 2), add('warm', 1), add('tint', 1)
+  return { look: lookOf(own) ?? {}, far }
+}
+
 // A grade as Claude gives it: every control, the wheels as a hue (degrees: 0 red, 120 green, 240 blue), a strength and a
 // brightness, the curve as points. Into a Look: kept within the sliders' ranges, controls that do nothing left out.
 export type ClaudeWheel = { hue: number; strength: number; brightness: number }

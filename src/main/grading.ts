@@ -5,9 +5,9 @@ import type Anthropic from '@anthropic-ai/sdk'
 import { nativeImage } from 'electron'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { type ClaudeGrade, fromClaude, levels, toClaude } from '../shared/grade'
-import type { GradeRequest, Look } from '../shared/types'
-import { claudeBlocks, claudeJson } from './claude'
+import { type ClaudeGrade, fromClaude, levels, toClaude, type Tone, toneOf } from '../shared/grade'
+import type { ClipRange, GradeRequest, Look, Ref } from '../shared/types'
+import { claudeJson } from './claude'
 import { lookFilter } from './editor'
 import { pathOf } from './media'
 import { ffmpeg } from './series'
@@ -46,25 +46,50 @@ The frames you get are already normal (Rec.709) colour. First make the picture r
 - If a reference picture is given, aim for its colours, contrast and mood, not its subject or its brightness where the scene differs.
 - If the clip already has a grade and the request is a change to it ("less orange"), start from that grade and change only what was asked.`
 
+// One frame of a file through ffmpeg filters, as bytes: raw RGB, or a PNG.
+const still = async (ref: Ref, at: number | undefined, filters: string, as: 'raw' | 'png') =>
+  (await promisify(execFile)(ffmpeg(), ['-hide_banner', '-loglevel', 'error', ...(at === undefined ? [] : ['-ss', at.toFixed(3)]), '-i', pathOf(ref),
+    '-frames:v', '1', '-vf', `${filters},format=rgb24`, ...(as === 'png' ? ['-f', 'image2pipe', '-c:v', 'png'] : ['-f', 'rawvideo']), '-'], { encoding: 'buffer', maxBuffer: 64 << 20 })).stdout
+const through = (look: Look, size: number) => `scale=${size}:${size}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709${lookFilter(look, true) || ',scale=in_color_matrix=bt709'}`
+const timesOf = (c: ClipRange) => (c.media === 'image' ? [undefined] : [0.15, 0.5, 0.85].map((f) => (c.from ?? 0) + ((c.to ?? 0) - (c.from ?? 0)) * f))
+
+// The clip's brightness and colour before any grade, for matching it to another. Nothing leaves the Mac.
+export async function measureClip(c: ClipRange & { conv?: string }): Promise<Tone> {
+  return toneOf(Buffer.concat(await Promise.all(timesOf(c).map((t) => still(c.ref, t, through({ conv: c.conv }, 240), 'raw')))))
+}
+
+// A small frame from the middle of the clip, converted but ungraded, for showing it in each saved style.
+export async function clipFrame(c: ClipRange & { conv?: string }): Promise<{ w: number; h: number; rgb: Uint8Array }> {
+  const times = timesOf(c)
+  const img = nativeImage.createFromBuffer(await still(c.ref, times[Math.floor(times.length / 2)], through({ conv: c.conv }, 160), 'png'))
+  if (img.isEmpty()) throw new Error('Couldn’t read a frame of this clip.')
+  const { width: w, height: h } = img.getSize()
+  const px = img.toBitmap()
+  const rgb = new Uint8Array(w * h * 3)
+  for (let i = 0; i < w * h; i++) rgb.set([px[i * 4 + 2], px[i * 4 + 1], px[i * 4]], i * 3)
+  return { w, h, rgb }
+}
+
+const picture = (png: Buffer) => {
+  const img = nativeImage.createFromBuffer(png)
+  if (img.isEmpty()) throw new Error('Couldn’t read that picture.')
+  // Written anew as a JPEG, so nothing but the picture goes along (a phone photo's file holds its location).
+  return { img, block: { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.toJPEG(90).toString('base64') } } as Block }
+}
 // A frame of the clip through its grade, as Claude sees it, and the numbers from it.
 async function frame(req: GradeRequest, at: number | undefined, look: Look): Promise<Block[]> {
-  const graded = lookFilter(look, true) || ',scale=in_color_matrix=bt709'
-  const { stdout } = await promisify(execFile)(ffmpeg(), ['-hide_banner', '-loglevel', 'error', ...(at === undefined ? [] : ['-ss', at.toFixed(3)]), '-i', pathOf(req.ref),
-    '-frames:v', '1', '-vf', `scale=960:960:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709${graded},format=rgb24`, '-f', 'image2pipe', '-c:v', 'png', '-'], { encoding: 'buffer', maxBuffer: 64 << 20 })
-  const img = nativeImage.createFromBuffer(stdout)
-  if (img.isEmpty()) throw new Error('Couldn’t read a frame of this clip.')
-  return [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.toJPEG(90).toString('base64') } }, { type: 'text', text: `Measured: ${levels(img.toBitmap())}` }]
+  const { img, block } = picture(await still(req.ref, at, through(look, 960), 'png'))
+  return [block, { type: 'text', text: `Measured: ${levels(img.toBitmap())}` }]
 }
 
 export async function gradeWithClaude(req: GradeRequest): Promise<{ look: Look; note: string }> {
-  const [from, to] = [req.from ?? 0, req.to ?? 0]
-  const times = req.media === 'image' ? [undefined] : [0.15, 0.5, 0.85].map((f) => from + (to - from) * f)
+  const times = timesOf(req)
   const frames = async (look: Look) => (await Promise.all(times.map((t) => frame(req, t, look)))).flat()
   // The clip's conversion and creative look stay as they are; Claude's grade sits between them.
   const own: Look = { conv: req.look.conv, lut: req.look.lut, lutMix: req.look.lutMix }
   const now = toClaude(req.look)
   const has = Object.keys(fromClaude(now)).length > 0
-  const reference = req.reference ? ((await claudeBlocks([req.reference])) as Block[]) : []
+  const reference = req.reference ? [picture(await still(req.reference, undefined, 'scale=1280:1280:force_original_aspect_ratio=decrease', 'png')).block] : []
   const messages: Anthropic.Beta.BetaMessageParam[] = [{
     role: 'user',
     content: [

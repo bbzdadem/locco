@@ -22,7 +22,7 @@ void main() { vec4 c = texture(src, uv); o = vec4(texture(lut, (c.rgb + lost) * 
 // A creative look's .cube table, fetched once per file (none if it's missing: the preview then leaves the look out,
 // and the export says it's missing).
 const cubes = new Map<string, Promise<Cube | undefined>>()
-const cubeOf = (file: string) => {
+export const cubeOf = (file: string) => {
   if (!cubes.has(file)) cubes.set(file, fetch(`locco://luts/${encodeURIComponent(file)}`).then((r) => (r.ok ? r.text() : Promise.reject())).then(parseCube).catch(() => undefined))
   return cubes.get(file)!
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Sparkles, X } from 'lucide-react'
-import { curveFn, isConversion, LOOK_KEYS, lutLabel } from '../../shared/grade'
-import type { Attachment, ImageItem, Item, VideoItem, Wheel } from '../../shared/types'
+import { curveFn, gradePixel, isConversion, LOOK_KEYS, lookOf, lutLabel, matchedLook } from '../../shared/grade'
+import type { Attachment, EditProject, ImageItem, Item, Look, Style, VideoItem, Wheel } from '../../shared/types'
+import { cubeOf } from './GradeCanvas'
 import { api, errMsg, mediaUrl, toAttachments } from './lib'
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v))
@@ -125,6 +126,7 @@ const convert = (x: Item, file?: string) => {
   // A conversion that was put on as a look would now be applied twice.
   if (file && x.lut && isConversion(x.lut)) delete x.lut, delete x.lutMix
 }
+const range = (it: Picture) => ({ ref: it.ref, media: it.media, ...(it.media === 'video' && { from: it.in, to: it.out }) })
 export function Conversion({ it, change }: { it: Picture; change: Change }) {
   const [found, setFound] = useState<{ mode: string; file: string }>()
   useEffect(() => {
@@ -166,7 +168,7 @@ export function ClaudeGrade({ it, change }: { it: Picture; change: Change }) {
         const found = it.media === 'video' ? await api.conversionFor(it.ref) : undefined
         convert(base, found?.file ?? (base.lut && isConversion(base.lut) ? base.lut : undefined))
       }
-      const { look, note } = await api.gradeWithClaude({ ref: it.ref, media: it.media, ...(it.media === 'video' && { from: it.in, to: it.out }), look: base, words, reference })
+      const { look, note } = await api.gradeWithClaude({ ...range(it), look: base, words, reference })
       change((x) => {
         if (!x) return // deleted while Claude was looking
         convert(x, base.conv)
@@ -204,6 +206,160 @@ export function ClaudeGrade({ it, change }: { it: Picture; change: Change }) {
         }} />
       </div>
       {note && <p className="text-xs text-muted">{note}</p>}
+      {error && <p className="text-xs text-red-400">{error}</p>}
+    </div>
+  )
+}
+
+// Gives other clips this one's grade, each with its own correction in exposure and white balance so they look shot in the
+// same light. Measured on the Mac from a few frames; one undo takes it all back.
+export function MatchClips({ it, others, picked, changeAll }: { it: Picture; others: Picture[]; picked: boolean; changeAll: (fn: (p: EditProject) => void) => void }) {
+  const [done, setDone] = useState<number>()
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const run = async () => {
+    setError('')
+    setNote('')
+    if (!it.conv && it.lut && isConversion(it.lut)) return setError('This clip’s conversion is still under Look. Pick it under Conversion at the top first.')
+    setDone(0)
+    try {
+      const to = await api.measureClip({ ...range(it), conv: it.conv })
+      const matched = new Map<string, { look: Look; conv?: string; far: boolean }>()
+      for (const [i, c] of others.entries()) {
+        const conv = c.conv ?? (c.media === 'video' ? (await api.conversionFor(c.ref))?.file : undefined) ?? (c.lut && isConversion(c.lut) ? c.lut : undefined)
+        matched.set(c.id, { conv, ...matchedLook(it, to, await api.measureClip({ ...range(c), conv })) })
+        setDone(i + 1)
+      }
+      changeAll((p) => p.items.forEach((x) => {
+        const m = matched.get(x.id)
+        if (!m) return
+        for (const k of LOOK_KEYS) delete x[k]
+        convert(x, m.conv)
+        Object.assign(x, structuredClone(m.look))
+      }))
+      const far = others.filter((c) => matched.get(c.id)?.far).map((c) => c.label)
+      setNote(`Matched ${others.length} ${others.length === 1 ? 'clip' : 'clips'}.${far.length ? ` Very different light, so brightness was left alone: ${far.slice(0, 3).join(', ')}${far.length > 3 ? ` and ${far.length - 3} more` : ''}.` : ''}`)
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setDone(undefined)
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button type="button" disabled={done !== undefined || !others.length} onClick={() => void run()}
+        title={others.length ? 'Gives them this grade, each corrected in brightness and white balance to sit with this clip. ⇧-click or ⌘-click clips on the timeline to match only those' : 'Add more clips to match them to this one'}
+        className="h-7 self-start rounded-full bg-raised px-3 text-xs hover:text-fg disabled:opacity-40">
+        {done !== undefined ? `Matching ${Math.min(done + 1, others.length)} of ${others.length}…` : picked ? `Match ${others.length} picked ${others.length === 1 ? 'clip' : 'clips'} to this one` : 'Match all clips to this one'}
+      </button>
+      {note && <p className="text-xs text-muted">{note}</p>}
+      {error && <p className="text-xs text-red-400">{error}</p>}
+    </div>
+  )
+}
+
+// Saved styles: this clip's grade kept under a name, and the library to pick one from, each shown on this clip. A style
+// goes on the picked clips when several are picked, with one undo.
+type Frame = { w: number; h: number; rgb: Uint8Array }
+function StylePicture({ frame, look }: { frame?: Frame; look: Look }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    if (!frame) return
+    let live = true
+    void (look.lut ? cubeOf(look.lut) : Promise.resolve(undefined)).then((cube) => {
+      const c = ref.current
+      if (!live || !c) return
+      ;[c.width, c.height] = [frame.w, frame.h]
+      const x = c.getContext('2d')!
+      const img = x.createImageData(frame.w, frame.h)
+      const curve = look.curve && curveFn(look.curve)
+      for (let i = 0; i < frame.w * frame.h; i++) {
+        const [r, g, b] = gradePixel(look, frame.rgb[i * 3] / 255, frame.rgb[i * 3 + 1] / 255, frame.rgb[i * 3 + 2] / 255, curve, cube)
+        img.data.set([r * 255, g * 255, b * 255, 255], i * 4)
+      }
+      x.putImageData(img, 0, 0)
+    })
+    return () => void (live = false)
+  }, [frame, look])
+  return <canvas ref={ref} className="aspect-video w-full rounded-md bg-raised object-cover" />
+}
+export function Styles({ it, targets, changeAll }: { it: Picture; targets: string[]; changeAll: (fn: (p: EditProject) => void) => void }) {
+  const [styles, setStyles] = useState<Style[]>([])
+  const [frame, setFrame] = useState<Frame>()
+  const [naming, setNaming] = useState<string>()
+  const [deleting, setDeleting] = useState<string>()
+  const [error, setError] = useState('')
+  const conv = it.conv ?? (it.lut && isConversion(it.lut) ? it.lut : undefined)
+  useEffect(() => void api.listStyles().then(setStyles), [])
+  // A frame is read only when there are styles to show on it.
+  const { from, to } = range(it) as { from?: number; to?: number }
+  useEffect(() => {
+    if (!styles.length) return
+    let live = true
+    api.clipFrame({ ...range(it), conv }).then((f) => live && setFrame(f), () => {})
+    return () => void (live = false)
+  }, [styles.length > 0, it.ref.file, from, to, conv])
+
+  // The grade alone: no conversion, nor one left under Look.
+  const { conv: _conv, ...grade } = lookOf(it) ?? {}
+  if (grade.lut && isConversion(grade.lut)) delete grade.lut, delete grade.lutMix
+  const name = naming?.trim() ?? ''
+  const same = styles.find((s) => s.name.toLowerCase() === name.toLowerCase())
+  const keep = async (next: Style[]) => {
+    setError('')
+    try {
+      await api.saveStyles(next)
+      setStyles(next)
+    } catch (e) {
+      setError(errMsg(e))
+    }
+  }
+  const save = () => {
+    if (!name) return
+    const look = structuredClone(grade)
+    void keep(same ? styles.map((s) => (s === same ? { ...s, look } : s)) : [{ id: crypto.randomUUID(), name, look }, ...styles])
+    setNaming(undefined)
+  }
+  const apply = (look: Look) =>
+    changeAll((p) => p.items.filter((x) => (targets.length > 1 ? targets.includes(x.id) : x.id === it.id)).forEach((x) => {
+      if (x.lut && isConversion(x.lut) && !x.conv) convert(x, x.lut)
+      for (const k of LOOK_KEYS) delete x[k]
+      Object.assign(x, structuredClone(look))
+    }))
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="w-full text-xs text-muted">My styles{targets.length > 1 ? `: click one to put it on ${targets.length} clips` : ''}</span>
+      {styles.length > 0 && (
+        <div className="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto">
+          {styles.map((s) => (
+            <div key={s.id} className="group relative flex flex-col gap-1">
+              <button type="button" title={`Use “${s.name}”`} onClick={() => apply(s.look)} className="flex flex-col gap-1 rounded-md text-left text-xs text-muted hover:text-fg">
+                <StylePicture frame={frame} look={s.look} />
+                <span className="w-full truncate">{s.name}</span>
+              </button>
+              {deleting === s.id ? (
+                <button type="button" autoFocus onBlur={() => setDeleting(undefined)} onClick={() => (setDeleting(undefined), void keep(styles.filter((x) => x.id !== s.id)))}
+                  className="absolute top-1 right-1 rounded-full bg-black/75 px-2 py-0.5 text-[11px] text-white">Delete?</button>
+              ) : (
+                <button type="button" aria-label={`Delete ${s.name}`} title="Delete this style (clips that use it keep their colours)" onClick={() => setDeleting(s.id)}
+                  className="absolute top-1 right-1 rounded-full bg-black/60 p-1 text-white opacity-0 group-hover:opacity-100 focus:opacity-100"><X size={11} /></button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {naming === undefined ? (
+        <button type="button" disabled={!Object.keys(grade).length} onClick={() => setNaming('')} title={Object.keys(grade).length ? 'Keeps this clip’s grade under a name, for any clip in any edit' : 'Grade this clip first'}
+          className="h-7 self-start rounded-full bg-raised px-3 text-xs hover:text-fg disabled:opacity-40">Save this grade as a style</button>
+      ) : (
+        <div className="flex items-center gap-1.5">
+          <input autoFocus aria-label="Style name" value={naming} maxLength={40} placeholder="Name, e.g. Cosy market" onChange={(e) => setNaming(e.target.value)}
+            onKeyDown={(e) => (e.stopPropagation(), e.key === 'Enter' ? save() : e.key === 'Escape' && setNaming(undefined))}
+            className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2 text-[13px] placeholder:text-faint" />
+          <button type="button" disabled={!name} onClick={save} title={same ? 'You already have a style with this name: this replaces it' : undefined}
+            className="h-7 rounded-full bg-fg px-3 text-xs font-medium text-bg disabled:opacity-40">{same ? 'Replace' : 'Save'}</button>
+        </div>
+      )}
       {error && <p className="text-xs text-red-400">{error}</p>}
     </div>
   )

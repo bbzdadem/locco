@@ -4,7 +4,7 @@ import { buildInput, fill, resolveMentions, slotLabel, slotsOf, type Refs } from
 import { generators, isEleven, MEDIA_MODELS } from '../src/shared/models'
 import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
-import { cubeText, curveFn, fromClaude, gradeKey, gradePixel, graded, isConversion, levels, lookOf, lutLabel, lutOf, measure, parseCube, sampleCube, toClaude, wheelRgb } from '../src/shared/grade'
+import { cubeText, curveFn, fromClaude, gradeKey, gradePixel, graded, isConversion, levels, lookOf, lutLabel, lutOf, matchedLook, matchTone, measure, parseCube, sampleCube, toClaude, toneOf, wheelRgb } from '../src/shared/grade'
 import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
 
@@ -350,6 +350,23 @@ function upgradeForCheck() {
   const again = fromClaude(toClaude(back))
   assert.ok(Math.abs(again.gamma![0] - back.gamma![0]) < 0.01 && again.warm === 0.3)
   assert.match(levels(new Uint8Array([0, 0, 255, 255])), /mean red 255, green 0, blue 0/)
+  // Matching: a scene shot darker and bluer is brought back toward the original, and its greys to the same colour.
+  const scene = Uint8Array.from({ length: 3000 }, (_, i) => 60 + ((Math.floor(i / 3) * 7) % 120))
+  const through = (l: Parameters<typeof gradePixel>[0], px: Uint8Array) =>
+    Uint8Array.from(Array.from({ length: px.length / 3 }, (_, i) => gradePixel(l, px[i * 3] / 255, px[i * 3 + 1] / 255, px[i * 3 + 2] / 255).map((v) => Math.round(v * 255))).flat())
+  const cold = through({ exposure: -0.5, warm: -0.3, tint: 0.1 }, scene)
+  const fix = matchTone(toneOf(scene), toneOf(cold))
+  assert.ok(Math.abs(fix.warm - 0.3) < 0.05 && Math.abs(fix.tint + 0.1) < 0.05, `white balance ${fix.warm} ${fix.tint}`)
+  assert.ok(fix.exposure > 0.3 && fix.exposure < 0.45 && !fix.far, `exposure ${fix.exposure}`)
+  const fixed = toneOf(through(matchedLook({}, toneOf(scene), toneOf(cold)).look, cold)).grey!
+  assert.ok(Math.abs(fixed[0] - fixed[2]) < 0.01, 'greys are grey again')
+  const same = matchTone(toneOf(scene), toneOf(scene))
+  assert.deepEqual([same.exposure, same.warm, same.tint], [0, 0, 0])
+  // Night isn't lifted to match day, bright shots aren't pushed into clipping, and the grade itself comes along.
+  assert.deepEqual([matchTone({ mid: 0.6, high: 0.8, top: 0.9 }, { mid: 0.1, high: 0.2, top: 0.9 })].map((m) => [m.far, m.exposure]), [[true, 0]])
+  assert.ok(matchTone({ mid: 0.6, high: 0.8, top: 0.97 }, { mid: 0.45, high: 0.6, top: 0.96 }).exposure < 0.04)
+  assert.equal(matchTone({ mid: 0.6, high: 0.8, top: 0.9 }, { mid: 0.4, high: 0.82, top: 0.9 }).exposure, 0, 'dark coats, same light')
+  assert.deepEqual(matchedLook({ conv: 'c.cube', sat: 1.2, exposure: 0.2 }, toneOf(scene), toneOf(scene)).look, { sat: 1.2, exposure: 0.2 })
   assert.equal(lookOf({ lut: 'x.cube', lutMix: 0 }), undefined)
   assert.notEqual(gradeKey({ lut: 'a-0123abcd.cube' }), gradeKey({ lut: 'b-0123abcd.cube' }))
   assert.equal(lutLabel('Kodak 2383-0123abcd.cube'), 'Kodak 2383')

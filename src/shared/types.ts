@@ -299,9 +299,12 @@ export type Look = {
   exposure?: number; warm?: number; tint?: number; bright?: number; contrast?: number; highlights?: number; shadows?: number
   sat?: number; vibrance?: number; lift?: Wheel; gamma?: Wheel; gain?: Wheel; curve?: [number, number][]; lut?: string; lutMix?: number; conv?: string
 }
-// Asking Claude to grade a clip: its picture (from..to are seconds in the source; none for a still), the grade it has now,
-// what's wanted in words, and a picture whose colours to aim for.
-export type GradeRequest = { ref: Ref; media: 'video' | 'image'; from?: number; to?: number; look: Look; words: string; reference?: Attachment }
+// A grade saved under a name, to put on any clip (never its conversion: that's the clip's own).
+export type Style = { id: string; name: string; look: Look }
+// The part of a file a clip uses (from..to are seconds in the source; none for a still).
+export type ClipRange = { ref: Ref; media: 'video' | 'image'; from?: number; to?: number }
+// Asking Claude to grade a clip: its picture, the grade it has now, what's wanted in words, and a picture whose colours to aim for.
+export type GradeRequest = ClipRange & { look: Look; words: string; reference?: Attachment }
 export type Aspect = '9:16' | '4:5' | '1:1' | '16:9'
 // An export: its file, when, and how it was made.
 export type ExportRecord = { file: string; at: number; what?: 'video' | 'part' | 'hook' | 'text'; quality?: 'standard' | 'high'; resolution?: Resolution; fps?: number; range?: [number, number] }

@@ -4,7 +4,7 @@ import { copyFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { chatModel, ELEVEN_VOICES, setElevenVoices } from '../shared/models'
-import type { Attachment, Character, ChatEvent, EditProject, GenerateRequest, GradeRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings } from '../shared/types'
+import type { Attachment, Character, ChatEvent, ClipRange, EditProject, GenerateRequest, GradeRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings, Style } from '../shared/types'
 import {
   cancelCall, deleteChat, deleteProject, enhancePrompt, exportMarkdown, getMessages, listChats, listProjects, moveChat, pinChat, regenerate,
   renameChat, runCall, saveProject, searchChats, send, stopChat,
@@ -14,7 +14,7 @@ import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProje
 import { cliArgs, runCli } from './cli'
 import { addLook, clearLut, conversionFor, importVideo, listLooks, lutName, seedLooks, setLut } from './footage'
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
-import { gradeWithClaude } from './grading'
+import { clipFrame, gradeWithClaude, measureClip } from './grading'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
 import { credits, setKey } from './kie'
 import { mimeOf, pathOf, saveUpload } from './media'
@@ -243,6 +243,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('looks:add', (_e, name: string, text: string) => addLook(name, text))
   ipcMain.handle('looks:list', () => listLooks())
   ipcMain.handle('looks:conversion', (_e, ref: Ref) => conversionFor(ref))
+  ipcMain.handle('looks:frame', (_e, clip: ClipRange & { conv?: string }) => clipFrame(clip))
+  ipcMain.handle('styles:list', () => JSON.parse(getSetting('styles') || '[]') as Style[])
+  ipcMain.handle('styles:save', (_e, styles: Style[]) => void setSetting('styles', JSON.stringify(styles)))
+  ipcMain.handle('looks:measure', (_e, clip: ClipRange & { conv?: string }) => measureClip(clip))
   ipcMain.handle('looks:claude', (_e, req: GradeRequest) => gradeWithClaude(req))
   ipcMain.handle('settings:lut', async (_e, name: string | null, text?: string) => (name ? await setLut(name, text ?? '') : await clearLut(), settings()))
   ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(pathOf(ref)))

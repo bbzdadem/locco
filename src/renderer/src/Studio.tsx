@@ -7,10 +7,10 @@ import { audible, chapters, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLeng
 import { LOOK_KEYS, lookOf } from '../../shared/grade'
 import { timing } from '../../shared/timing'
 import { adVersions } from '../../shared/ads'
-import type { Aspect, Attachment, EditProject, Episode, ExportRecord, Item, KeyProp, Look, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
+import type { Aspect, Attachment, EditProject, Episode, ExportRecord, ImageItem, Item, KeyProp, Look, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
 import { isAudio, isVideo } from './Create'
 import { api, errMsg, load, mediaUrl, save, toAttachments } from './lib'
-import { ClaudeGrade, ColourWheel, Conversion, CurveBox, LookPicker } from './Grading'
+import { ClaudeGrade, ColourWheel, Conversion, CurveBox, LookPicker, MatchClips, Styles } from './Grading'
 import { Player } from './Player'
 import { Scopes, type ScopeSource } from './Scopes'
 import { allTasks, clipOf, fileOf, getSnapshot, loadAll, synced, type Tasks, updateSeries } from './seriesStore'
@@ -991,7 +991,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
           </div>
         </div>
         <aside className="w-80 shrink-0 overflow-y-auto">
-          {selected ? <Inspector it={selected} p={p} time={time} say={setError} grade={{ copied: !!grade, targets: pictures.length, copy: copyGrade, paste: pasteGrade }} onExtract={() => void extract(selected)} change={(fn, key) => change((x) => fn(x.items.find((y) => y.id === selected.id)!), true, key && `${selected.id}:${key}`)} changeAll={(fn) => change(fn)} />
+          {selected ? <Inspector it={selected} p={p} time={time} say={setError} grade={{ copied: !!grade, targets: pictures.length, picked: pictures, copy: copyGrade, paste: pasteGrade }} onExtract={() => void extract(selected)} change={(fn, key) => change((x) => fn(x.items.find((y) => y.id === selected.id)!), true, key && `${selected.id}:${key}`)} changeAll={(fn) => change(fn)} />
             : selTrack && p.tracks.some((t) => t.id === selTrack) ? <TrackPanel p={p} id={selTrack} change={change} onClose={() => setSelTrack(null)} />
             : <Tips />}
         </aside>
@@ -1315,7 +1315,7 @@ const RAMPS: [string, number[]][] = [['Slow-mo in the middle', [1, 0.6, 0.3, 0.6
 
 function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
   // Copying this clip's grade and pasting the copied one onto the picked clips (targets of them).
-  grade: { copied: boolean; targets: number; copy: () => void; paste: () => void }
+  grade: { copied: boolean; targets: number; picked: string[]; copy: () => void; paste: () => void }
   it: Item; p: EditProject; time: number; onExtract: () => void; say: (message: string) => void
   change: (fn: (it: Item) => void, key?: string) => void; changeAll: (fn: (p: EditProject) => void) => void
 }) {
@@ -1601,6 +1601,7 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
         <div className="flex flex-col gap-3">
           <Conversion key={`${it.id}-conv`} it={it} change={change} />
           <ClaudeGrade key={`${it.id}-claude`} it={it} change={change} />
+          <Styles key={`${it.id}-styles`} it={it} targets={grade.picked} changeAll={changeAll} />
           {([
             ['Light', [['exposure', 'Exposure', -2, 2, 0], ['contrast', 'Contrast', 0.6, 1.6, 1], ['highlights', 'Highlights', -1, 1, 0], ['shadows', 'Shadows', -1, 1, 0], ['bright', 'Brightness', -0.3, 0.3, 0]]],
             ['White balance', [['warm', 'Temperature', -1, 1, 0], ['tint', 'Tint', -1, 1, 0]]],
@@ -1642,12 +1643,14 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
               </label>
             )}
           </div>
+          <MatchClips key={`${it.id}-match`} it={it} picked={grade.targets > 1} changeAll={changeAll}
+            others={p.items.filter((y): y is VideoItem | ImageItem => y.id !== it.id && (y.media === 'video' || y.media === 'image') && (grade.targets > 1 ? grade.picked.includes(y.id) : y.track === MAIN))} />
           <div className="flex flex-wrap gap-1.5">
             <button type="button" className={chip(false)} title="Copies this clip's grade, look included (⌥⌘C); it stays copied in other edits too" onClick={grade.copy}>Copy grade</button>
             <button type="button" className={`${chip(false)} disabled:opacity-40`} disabled={!grade.copied} onClick={grade.paste}
               title="Puts the copied grade on this clip, or on every picked clip: ⇧-click or ⌘-click clips on the timeline to pick several (⌥⌘V)">
               Paste grade{grade.targets > 1 ? ` to ${grade.targets} clips` : ''}</button>
-            <button type="button" className={chip(false)} title="Gives every clip on the video track this grade, so clips match"
+            <button type="button" className={chip(false)} title="Gives every clip on the video track exactly this grade, without correcting each one"
               onClick={() => changeAll((q) => q.items.filter((y) => y.track === MAIN && y.media !== 'audio').forEach((y) => LOOK_KEYS.forEach((k) => (it[k] === undefined ? delete y[k] : ((y as Record<string, unknown>)[k] = structuredClone(it[k]))))))}>Apply to all clips</button>
             <button type="button" className={chip(false)} onClick={() => change((x) => LOOK_KEYS.forEach((k) => delete x[k]))}>Reset</button>
           </div>
