@@ -33,8 +33,8 @@ export function layout(p: EditProject): EditProject {
     if (start !== it.start) moved.set(it.id, start - it.start)
     return { ...it, start }
   })
-  const follow = (it: Item) => (it.track !== MAIN && it.link && moved.has(it.link) ? { ...it, start: +(it.start + moved.get(it.link)!).toFixed(3) } : it)
-  return { ...p, items: moved.size ? items.map(follow) : items }
+  const follow = <T extends { start: number; link?: string }>(it: T): T => (it.link && moved.has(it.link) ? { ...it, start: +(it.start + moved.get(it.link)!).toFixed(3) } : it)
+  return { ...p, items: moved.size ? items.map((it) => (it.track === MAIN ? it : follow(it))) : items, ...(p.notes && moved.size && { notes: p.notes.map(follow) }) }
 }
 export const mainItems = (p: EditProject) => p.items.filter((it) => it.track === MAIN)
 export const duration = (p: EditProject) => Math.max(0, ...p.items.map((it) => it.start + itemLength(it)))
@@ -92,6 +92,7 @@ export function splitClip(p: EditProject, id: string, t: number, newId: () => st
     if (cut) p.items.splice(p.items.indexOf(it), 1, cut[0], { ...cut[1], link: parts[1].id })
     else if (it.start >= t - 0.05) it.link = parts[1].id
   }
+  for (const n of p.notes ?? []) if (n.link === id && n.start >= t) n.link = parts[1].id
   return true
 }
 
@@ -102,10 +103,11 @@ export function removeItems(p: EditProject, ids: string[]) {
   const clips = new Set(p.items.filter((it) => ids.includes(it.id) && it.track === MAIN).map((it) => it.id))
   const gaps = p.items.filter((it) => clips.has(it.id)).map((it) => [it.start, it.start + itemLength(it)]).sort((a, b) => b[0] - a[0])
   p.items = p.items.filter((it) => !ids.includes(it.id))
-  for (const it of p.items) if (it.link && clips.has(it.link)) delete it.link
+  const others = [...p.items.filter((it) => it.track !== MAIN), ...(p.notes ?? [])]
+  for (const it of others) if (it.link && clips.has(it.link)) delete it.link
   for (const [a, b] of gaps) {
-    for (const it of p.items) {
-      if (it.track === MAIN || it.link) continue
+    for (const it of others) {
+      if (it.link) continue
       it.start = +(it.start < a ? it.start : it.start < b ? a : it.start - (b - a)).toFixed(3)
     }
   }

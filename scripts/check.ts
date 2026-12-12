@@ -239,6 +239,21 @@ for (const len of [3601, 7200, 36000]) {
 }
 console.log('Transcript parts ok.')
 
+// Sticky notes move with the clip they're on: when clips are swapped, cut or deleted.
+{
+  const v = (id: string, start: number) => ({ id, track: MAIN, start, label: id, media: 'image' as const, ref: { kind: 'media' as const, file: 'x.png' }, duration: 4 }) as unknown as Item
+  const p = layout({ id: 'n', version: 2, fps: 30, title: '', aspect: '16:9', imports: [], exports: [], createdAt: 0, tracks: [], items: [v('A', 0), v('B', 4)],
+    notes: [{ id: '1', start: 1, text: 'a', link: 'A' }, { id: '2', start: 7, text: 'b', link: 'B' }, { id: '3', start: 9, text: 'after' }] })
+  const at = (x: typeof p) => x.notes!.map((n) => n.start).join()
+  assert.equal(at(layout({ ...p, items: [p.items[1], p.items[0]] })), '5,3,9')
+  const cut = structuredClone(p)
+  splitClip(cut, 'B', 6, () => 'B2')
+  assert.equal(cut.notes![1].link, 'B2')
+  const gone = structuredClone(p)
+  removeItems(gone, ['A'])
+  assert.equal(at(layout(gone)), '0,3,5')
+}
+
 // A file's date from a camera's name for it; numbers that aren't a date are left alone.
 assert.equal(nameDate('DJI_20261212133310_0009_D.MP4'), +new Date(2026, 11, 12, 13, 33, 10))
 assert.equal(nameDate('IMG_20261212_133310.jpg'), +new Date(2026, 11, 12, 13, 33, 10))

@@ -1,13 +1,14 @@
 import {
   Activity, ArrowLeft, AudioLines, Captions, Copy, Download, ListOrdered, FolderOpen, Image as ImageIcon, LoaderCircle, Music, Pause, Play, Plus, Redo2, Scissors, SkipBack, Trash2, TriangleAlert,
   ArrowDown, ArrowLeftRight, ArrowUp, History, Minimize2, PanelLeft, Layers, Maximize2, Mic, RefreshCw, ScanLine, Snowflake, Square, Type, Undo2, Upload, Video, X, ZoomIn, ZoomOut,
+  StickyNote,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { audible, chapters, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, toFrame, toggleKey, toSrt, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd, nameDate } from '../../shared/timeline'
 import { LOOK_KEYS, lookOf } from '../../shared/grade'
 import { timing } from '../../shared/timing'
 import { adVersions } from '../../shared/ads'
-import type { Aspect, Attachment, EditProject, Episode, ExportRecord, ImageItem, Item, KeyProp, Look, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
+import type { Aspect, Attachment, EditProject, Episode, ExportRecord, ImageItem, Item, KeyProp, Look, Note, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
 import { isAudio, isVideo } from './Create'
 import { api, errMsg, load, mediaUrl, save, toAttachments } from './lib'
 import { ClaudeGrade, ColourWheel, Conversion, CurveBox, LookPicker, MatchClips, Styles } from './Grading'
@@ -15,7 +16,7 @@ import { Player } from './Player'
 import { Scopes, type ScopeSource } from './Scopes'
 import { allTasks, clipOf, fileOf, getSnapshot, loadAll, synced, type Tasks, updateSeries } from './seriesStore'
 import { pngBytes, textImage } from './textImage'
-import { clipName, LABEL, TimelineView, zoomTo } from './TimelineView'
+import { clipAt, clipName, LABEL, TimelineView, zoomTo } from './TimelineView'
 import { Header, IconButton, SelectChip } from './ui'
 
 type HeaderProps = { collapsed: boolean; onExpand: () => void }
@@ -522,6 +523,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       if (first?.media === 'video') first.hold = +((first.hold ?? 0) + 1).toFixed(3)
       // Linked items follow their clip on their own.
       for (const y of x.items) if (y.track !== MAIN && !y.link && y.start >= time - 0.01) y.start = +(y.start + 1).toFixed(3)
+      for (const n of x.notes ?? []) if (!n.link && n.start >= time - 0.01) n.start = +(n.start + 1).toFixed(3)
     })
   }
 
@@ -566,7 +568,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   }
   // The playhead to the previous or next cut on any track, or marker.
   const jump = (dir: number) => {
-    const cuts = [0, total, ...(p.markers ?? []), ...p.items.flatMap((it) => [it.start, it.start + itemLength(it)])].filter((c) => c <= total && (dir < 0 ? c < time - 0.01 : c > time + 0.01))
+    const cuts = [0, total, ...(p.markers ?? []), ...(p.notes ?? []).map((n) => n.start), ...p.items.flatMap((it) => [it.start, it.start + itemLength(it)])].filter((c) => c <= total && (dir < 0 ? c < time - 0.01 : c > time + 0.01))
     if (cuts.length) (setPlaying(false), setTime(dir < 0 ? Math.max(...cuts) : Math.min(...cuts)))
   }
   // In and out marks (I, O) set the part to export.
@@ -582,6 +584,13 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
     x.markers = had ? x.markers!.filter((m) => Math.abs(m - t) >= 0.02) : [...(x.markers ?? []), t].sort((a, b) => a - b)
     if (!x.markers.length) delete x.markers
   })
+  // A sticky note at the playhead (N), or the one already there.
+  const [note, setNote] = useState<Note | null>(null)
+  const addNote = () => {
+    const t = toFrame(time, p.fps)
+    setPlaying(false)
+    setNote(p.notes?.find((n) => Math.abs(n.start - t) < 0.02) ?? { id: crypto.randomUUID(), start: t, text: '', link: clipAt(p, t) })
+  }
   const fit = () => setPps(zoomTo((timeline.current!.clientWidth - LABEL - 24) / Math.max(1, duration(p))))
   // Full screen: the preview fills the window and the window goes full screen (the web full-screen API never answers in
   // this app). Esc, the button or ⇧⌘F again bring it back.
@@ -622,6 +631,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       if (k === 'f') return freeze()
       if (k === 'i' || k === 'o') return mark(k === 'o')
       if (k === 'm') return marker()
+      if (k === 'n') return stop(), addNote()
       if (k === 'backspace' || k === 'delete') return remove()
       if (arrow) return stop(), setPlaying(false), setTime((t) => Math.min(total, Math.max(0, toFrame(t + arrow * (e.shiftKey ? 1 : 1 / p.fps), p.fps))))
       if (k === 'arrowup' || k === 'arrowdown') return stop(), jump(k === 'arrowup' ? -1 : 1)
@@ -1005,6 +1015,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
           <button type="button" title="Record a voice-over from the mic, starting at the playhead while the video plays. Use headphones." onClick={record}
             className={`${chip(!!rec)} inline-flex items-center gap-1.5`}>{rec ? <><Square size={11} fill="currentColor" /> Stop {fmt((Date.now() - rec.since) / 1000)}</> : <><Mic size={13} /> Voice-over</>}</button>
           <button type="button" title="Add text at the playhead" onClick={() => addText()} className={`${chip(false)} inline-flex items-center gap-1.5`}><Type size={13} /> Text</button>
+          <button type="button" title="A sticky note at the playhead, for yourself (N). Never in the video" onClick={addNote} className={`${chip(false)} inline-flex items-center gap-1.5`}><StickyNote size={13} /> Note</button>
           <button type="button" disabled={!!busy} title="Word-by-word captions from the voices and clips with sound (transcribed on kie, a few credits a minute)" onClick={autoCaptions}
             className={`${chip(false)} inline-flex items-center gap-1.5 disabled:opacity-40`}>{busy === 'captions' ? <LoaderCircle size={13} className="animate-spin" /> : <Captions size={13} />} Auto captions</button>
           {p.episode && <button type="button" title="One caption per voice line, timed to it" onClick={captions} className={`${chip(false)} inline-flex items-center gap-1.5`}><Captions size={13} /> Captions from script</button>}
@@ -1023,7 +1034,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
             <IconButton title="Zoom in (+ or pinch)" onClick={() => setPps((v) => zoomTo(v * 1.3))}><ZoomIn size={15} /></IconButton>
           </div>
         </div>
-        <TimelineView p={p} fps={p.fps} missing={missing} time={time} pps={pps} range={part} onZoom={setPps} thumbs={thumbs} waves={waves} sel={sel} picked={chosen} selTrack={selTrack} onTrackSelect={(id) => (select(null), setSelTrack(id))} onSelect={select} change={change} commit={commit}
+        <TimelineView p={p} fps={p.fps} missing={missing} time={time} pps={pps} range={part} onZoom={setPps} thumbs={thumbs} waves={waves} sel={sel} picked={chosen} selTrack={selTrack} note={note} onNote={setNote} onTrackSelect={(id) => (select(null), setSelTrack(id))} onSelect={select} change={change} commit={commit}
           onSeek={(t) => (setPlaying(false), setTime(Math.min(toFrame(t, p.fps), total)))}
           onTrack={(id, fn) => change((x) => fn(x.tracks.find((t) => t.id === id)!))}
           onDrop={(track, t, data) => {
@@ -1743,7 +1754,7 @@ function Tips() {
     ['← →', 'One frame back / forward (⇧ one second)'], ['↑ ↓', 'Previous / next cut'], ['Home End', 'To the start / end'],
     ['S or ⌘B', 'Split at the playhead'], ['F', 'Freeze the frame at the playhead for a second'], ['⌫', 'Delete the selected items'],
     ['⇧ or ⌘ click', 'Select more than one'], ['⌘A', 'Select everything'], ['⌘C ⌘X ⌘V', 'Copy, cut, paste at the playhead (into another edit too)'], ['⌘D', 'Duplicate'], ['⌥⌘C ⌥⌘V', 'Copy a clip’s grade, paste it on the picked clips'],
-    ['⌥← ⌥→', 'Nudge the selected text, sound or overlay a frame (⇧ a second)'], ['I O', 'Mark the part to export (⌥X clears)'], ['M', 'Add or remove a marker at the playhead (↑ ↓ stop at markers too)'],
+    ['⌥← ⌥→', 'Nudge the selected text, sound or overlay a frame (⇧ a second)'], ['I O', 'Mark the part to export (⌥X clears)'], ['M', 'Add or remove a marker at the playhead (↑ ↓ stop at markers and notes too)'], ['N', 'Add a sticky note at the playhead, or open the one there'],
     ['+ − or pinch', 'Zoom the timeline (⌘ scroll too)'], ['⇧Z', 'Fit the whole video'], ['⇧⌘F', 'Full-screen preview'], ['⌘Z ⇧⌘Z', 'Undo / redo']]
   return (
     <div className="flex flex-col gap-3 text-[13px]">

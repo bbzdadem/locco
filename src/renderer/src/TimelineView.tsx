@@ -1,7 +1,7 @@
-import { EyeOff, Lock, Music, Type, Video, Volume2, VolumeX, X } from 'lucide-react'
+import { EyeOff, Lock, Music, StickyNote, Trash2, Type, Video, Volume2, VolumeX, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { duration, itemLength, MAIN, snap, toFrame } from '../../shared/timeline'
-import type { EditProject, Item, Track } from '../../shared/types'
+import type { EditProject, Item, Note, Track } from '../../shared/types'
 import { IconButton } from './ui'
 
 export const LABEL = 112
@@ -18,12 +18,80 @@ const capture = (e: React.PointerEvent) => {
 const HEIGHT: Record<Track['kind'], number> = { video: 56, text: 34, audio: 40 }
 type Drag = { id: string; mode: 'move' | 'trim-l' | 'trim-r'; x: number; y: number; orig: Item; before: EditProject; index: number; moved?: boolean }
 
+// The video-track clip at a moment: what a note there belongs to.
+export const clipAt = (p: EditProject, t: number) => p.items.find((it) => it.track === MAIN && t >= it.start && t < it.start + itemLength(it))?.id
+
+// Sticky notes, in a row under the ruler: click one to read or change it, drag it along the timeline to move it. The open
+// one is a draft, saved when you click away or press Esc (so writing it is one undo); left empty, it's removed.
+function Notes({ p, pps, open, onOpen, onSeek, change }: {
+  p: EditProject
+  pps: number
+  open: Note | null
+  onOpen: (n: Note | null) => void
+  onSeek: (t: number) => void
+  change: (fn: (p: EditProject) => void) => void
+}) {
+  const drag = useRef<{ id: string; x: number } | null>(null)
+  const [dx, setDx] = useState(0)
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(() => void card.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [open?.id])
+  const notes = [...(p.notes ?? []).filter((n) => n.id !== open?.id), ...(open ? [open] : [])].sort((a, b) => a.start - b.start)
+  const keep = (n: Note | null, text = '') => {
+    const old = p.notes?.find((x) => x.id === open!.id)
+    if (text.trim() !== (old?.text ?? '')) change((x) => {
+      const rest = (x.notes ?? []).filter((y) => y.id !== open!.id)
+      if (text.trim()) rest.push({ ...open!, text: text.trim() })
+      if (rest.length) x.notes = rest
+      else delete x.notes
+    })
+    onOpen(n)
+  }
+  const end = (n: Note) => {
+    const moved = Math.abs(dx) > 3
+    drag.current = null
+    setDx(0)
+    if (!moved) return onSeek(n.start), onOpen(n)
+    change((x) => {
+      const y = x.notes!.find((z) => z.id === n.id)!
+      y.start = Math.max(0, toFrame(n.start + dx / pps, x.fps))
+      y.link = clipAt(x, y.start)
+    })
+  }
+  return (
+    <div className="relative h-full flex-1 border-b border-line">
+      {notes.map((n, i) => (
+        <button key={n.id} type="button" title={`${n.text}\nClick to open, drag to move.`} aria-label={`Note: ${n.text || 'new'}`}
+          onPointerDown={(e) => (e.stopPropagation(), capture(e), (drag.current = { id: n.id, x: e.clientX }))}
+          onPointerMove={(e) => drag.current?.id === n.id && setDx(e.clientX - drag.current.x)}
+          onPointerUp={() => drag.current?.id === n.id && end(n)} onPointerCancel={() => ((drag.current = null), setDx(0))}
+          onKeyDown={(e) => e.key === 'Enter' && onOpen(n)}
+          className="absolute top-0.5 h-5 cursor-grab truncate rounded-sm rounded-tl-none border-l-2 border-[#c9a227] bg-[#f7dc6f] px-1.5 text-left text-[11px] leading-5 text-[#2b2408] shadow active:cursor-grabbing"
+          style={{ left: n.start * pps, maxWidth: Math.max(12, Math.min(200, ((notes[i + 1]?.start ?? Infinity) - n.start) * pps - 3)), transform: drag.current?.id === n.id ? `translateX(${dx}px)` : undefined, zIndex: drag.current?.id === n.id ? 2 : undefined }}>
+          {n.text || 'New note'}
+        </button>
+      ))}
+      {open && (
+        <div ref={card} key={open.id} onPointerDown={(e) => e.stopPropagation()} style={{ left: open.start * pps, scrollMarginLeft: LABEL + 8, scrollMarginRight: 8 }}
+          className="absolute top-0.5 z-10 flex w-56 flex-col rounded-md rounded-tl-none bg-[#f7dc6f] p-2 text-[#2b2408] shadow-xl">
+          <textarea autoFocus aria-label="Note" rows={3} defaultValue={open.text} maxLength={500} placeholder="Write a note…"
+            onFocus={(e) => e.target.setSelectionRange(e.target.value.length, e.target.value.length)} onBlur={(e) => keep(null, e.target.value)}
+            onKeyDown={(e) => (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey)) && (e.stopPropagation(), e.currentTarget.blur())}
+            className="resize-none bg-transparent text-[13px] leading-snug outline-none select-text placeholder:text-[#2b2408]/50" />
+          {/* Pressing it must not save the note first (the field losing focus). */}
+          <button type="button" title="Delete this note" aria-label="Delete note" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()} onClick={() => keep(null)}
+            className="self-end rounded p-0.5 opacity-60 hover:opacity-100"><Trash2 size={13} /></button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // The timeline: drag a clip to move it (reorder on the video track), drag its edges to trim, click the ruler to move the
 // playhead, drop media from the left onto a track. Edges snap to other clips and the playhead. Shift- or ⌘-click adds to the
 // selection; audio shows its waveform. On a trackpad, pinch (or ⌘-scroll) zooms around the pointer and two fingers scroll.
 // range is the in/out marks (I and O), shaded on the ruler; markers (M) sit on it too. A track's name opens its settings;
 // a locked track's items can't be picked or moved, a hidden one's are dimmed. Diamonds on an item are its keys.
-export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves, sel, picked, selTrack, onTrackSelect, onSeek, onZoom, onSelect, change, commit, onDrop, onTrack }: {
+export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves, sel, picked, selTrack, note, onNote, onTrackSelect, onSeek, onZoom, onSelect, change, commit, onDrop, onTrack }: {
   p: EditProject
   fps: number
   // kind/file of the files that are gone; their items are marked.
@@ -37,6 +105,9 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
   sel: string | null
   picked: string[]
   selTrack: string | null
+  // The sticky note that's open, if any.
+  note: Note | null
+  onNote: (n: Note | null) => void
   onTrackSelect: (id: string) => void
   onSeek: (t: number) => void
   onSelect: (id: string | null, add?: boolean) => void
@@ -228,7 +299,8 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
   return (
     <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto overscroll-x-contain select-none" onPointerMove={move} onPointerUp={up}>
       <div style={{ width: width + LABEL }} className="relative">
-        <div className="sticky top-0 z-50 flex h-6 bg-bg">
+        <div className="sticky top-0 z-50 bg-bg">
+        <div className="flex h-6">
           <div className="sticky left-0 z-10 shrink-0 bg-bg" style={{ width: LABEL }} />
           <div className="relative flex-1 cursor-pointer border-b border-line" onPointerDown={scrub} onPointerMove={(e) => e.buttons && onSeek(tAt(e.clientX))}>
             <div className="pointer-events-none absolute top-0 bottom-0 z-[1] w-px bg-fg" style={{ left: time * pps }}>
@@ -245,6 +317,13 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
               </span>
             ))}
           </div>
+        </div>
+        {(!!p.notes?.length || note) && (
+          <div className="flex h-6">
+            <div className="sticky left-0 z-20 flex shrink-0 items-center gap-1 border-r border-b border-line bg-bg pl-2 text-[11px] text-muted" style={{ width: LABEL }}><StickyNote size={12} /> Notes</div>
+            <Notes p={p} pps={pps} open={note} onOpen={onNote} onSeek={onSeek} change={change} />
+          </div>
+        )}
         </div>
         {p.tracks.map((tr) => {
           const items = p.items.filter((it) => it.track === tr.id)
@@ -313,6 +392,9 @@ export function TimelineView({ p, fps, missing, time, pps, range, thumbs, waves,
             </div>
           )
         })}
+        {(p.notes ?? []).map((n) => (
+          <div key={n.id} className="pointer-events-none absolute top-6 bottom-0 z-[6] w-px bg-[#f7dc6f]/60" style={{ left: LABEL + n.start * pps }} />
+        ))}
         <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-fg" style={{ left: LABEL + time * pps }} />
       </div>
     </div>

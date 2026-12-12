@@ -309,6 +309,8 @@ export type GradeRequest = ClipRange & { look: Look; words: string; reference?: 
 export type Aspect = '9:16' | '4:5' | '1:1' | '16:9'
 // An export: its file, when, and how it was made.
 export type ExportRecord = { file: string; at: number; what?: 'video' | 'part' | 'hook' | 'text'; quality?: 'standard' | 'high'; resolution?: Resolution; fps?: number; range?: [number, number] }
+// A sticky note on the timeline, for yourself: never in the video. link is the video-track clip it's on, which it moves with.
+export type Note = { id: string; start: number; text: string; link?: string }
 export type EditProject = {
   id: string
   // The shape of the saved project; upgrade() in shared/timeline brings older ones up to date when they load.
@@ -330,6 +332,7 @@ export type EditProject = {
   // The part marked for export (I and O), and markers on the timeline (M), in seconds.
   range?: [number, number]
   markers?: number[]
+  notes?: Note[]
   episode?: { series: string; episode: string }
   createdAt: number
 }
