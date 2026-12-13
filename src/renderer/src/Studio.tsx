@@ -1047,6 +1047,17 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   )
 }
 
+// How far a queue is: what it's on, the share done, and a bar.
+function QueueBar({ label, done, detail }: { label: string; done: number; detail?: string }) {
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted" role="status">
+      <span className="flex justify-between gap-2 tabular-nums"><span>{label}</span><span>{Math.round(done * 100)}%</span></span>
+      <span className="h-[3px] shrink-0 overflow-hidden rounded-full bg-raised"><span className="block h-full bg-fg transition-[width] duration-300 ease-linear" style={{ width: `${done * 100}%` }} /></span>
+      {detail && <span className="truncate text-faint">{detail}</span>}
+    </div>
+  )
+}
+
 // Media to put on the timeline: the episode's own pieces, everything locco made, and files you import.
 function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void; onImport: (a: Attachment[]) => void }) {
   const [tab, setTab] = useState<'locco' | 'imported' | 'sounds'>('locco')
@@ -1054,26 +1065,33 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
   const [tasks, setTasks] = useState<Task[]>([])
   const picker = useRef<HTMLInputElement>(null)
   useEffect(() => void api.tasks().then((all) => setTasks(all.filter((t) => t.state === 'success' && t.files.length))), [])
-  // Videos come in by path, one at a time (D-Log ones are converted: that takes a while, so it shows); the rest as before.
-  const [importing, setImporting] = useState<{ name: string; done: number } | null>(null)
+  // Files come in one at a time, videos by path (D-Log ones are converted: that takes a while, so it shows). Importing more
+  // meanwhile adds them to the same queue.
+  const [importing, setImporting] = useState<{ name: string; done: number; at: number; of: number } | null>(null)
   const [importError, setImportError] = useState('')
   useEffect(() => api.onImportProgress(({ done }) => setImporting((x) => x && { ...x, done })), [])
+  const queue = useRef<File[]>([])
   async function importFiles(files: File[]) {
+    const running = queue.current.length > 0
+    queue.current.push(...files.filter((f) => ACCEPT_IMPORT.split(',').includes(f.type)))
+    if (running) return setImporting((x) => x && { ...x, of: queue.current.length })
+    const failed: string[] = []
     setImportError('')
-    const ok = files.filter((f) => ACCEPT_IMPORT.split(',').includes(f.type))
-    const rest = ok.filter((f) => !f.type.startsWith('video/'))
-    if (rest.length) {
-      const dates = await api.created(rest.map((f) => api.pathOf(f)))
-      onImport((await toAttachments(rest, ACCEPT_IMPORT)).map((a, i) => ({ ...a, created: dates[i] })))
-    }
-    for (const f of ok.filter((x) => x.type.startsWith('video/'))) {
-      setImporting({ name: f.name, done: 0 })
+    for (let i = 0; i < queue.current.length; i++) {
+      const f = queue.current[i]
+      setImporting({ name: f.name, done: 0, at: i, of: queue.current.length })
       try {
-        onImport([await api.importVideo(api.pathOf(f))])
+        if (f.type.startsWith('video/')) onImport([await api.importVideo(api.pathOf(f))])
+        else {
+          const [created] = await api.created([api.pathOf(f)])
+          onImport((await toAttachments([f], ACCEPT_IMPORT)).map((a) => ({ ...a, created })))
+        }
       } catch (e) {
-        setImportError(errMsg(e))
+        failed.push(`${f.name}: ${errMsg(e)}`)
+        setImportError(`${failed.length === 1 ? '1 file wasn’t' : `${failed.length} files weren’t`} imported:\n${failed.join('\n')}`)
       }
     }
+    queue.current = []
     setImporting(null)
   }
   const made: Media[] = tasks.flatMap((t) => t.files.filter((f) => !/-cover\./.test(f)).map((f) => ({ ref: { kind: 'media' as const, file: f }, media: kindOfFile(f), label: t.prompt.slice(0, 60) || t.label })))
@@ -1086,6 +1104,39 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
   const madeAt = (a: Attachment) => a.created ?? nameDate(a.name) ?? dates[a.file] ?? Number.MAX_SAFE_INTEGER
   const imported: Media[] = [...p.imports].sort((a, b) => madeAt(a) - madeAt(b)).map((a) => ({ ref: { kind: a.kind, file: a.file }, media: kindOfFile(a.name), label: a.name }))
   const list = (tab === 'locco' ? made : imported).filter((m) => kind === 'all' || m.media === kind)
+  // A still picture for every video in the list, asked for one after another (a video element per tile would open them all
+  // at once: 60 camera clips took 14 GB). Ones that can't be made (the drive isn't connected) are tried again when you
+  // come back to the window.
+  const [pics, setPics] = useState<Record<string, string>>({})
+  const [loading, setLoading] = useState<{ at: number; of: number } | null>(null)
+  const [again, setAgain] = useState(0)
+  useEffect(() => {
+    const h = () => setAgain((n) => n + 1)
+    addEventListener('focus', h)
+    return () => removeEventListener('focus', h)
+  }, [])
+  const videos = tab === 'sounds' ? [] : list.filter((m) => m.media === 'video')
+  useEffect(() => {
+    const todo = videos.filter((m) => !pics[`${m.ref.kind}/${m.ref.file}`])
+    let live = true
+    let at = videos.length - todo.length
+    let slow = false
+    const show = () => slow && setLoading({ at, of: videos.length })
+    // Pictures made before come back at once: no indicator flashing by for those.
+    const timer = setTimeout(() => ((slow = true), show()), 300)
+    void (async () => {
+      for (const m of todo) {
+        const r = await api.thumb(m.ref).catch(() => null)
+        if (!live) return
+        if (r) setPics((x) => ({ ...x, [`${m.ref.kind}/${m.ref.file}`]: mediaUrl(r) }))
+        at++
+        show()
+      }
+      clearTimeout(timer)
+      setLoading(null)
+    })()
+    return () => void ((live = false), clearTimeout(timer))
+  }, [videos.map((m) => m.ref.file).join(), again])
   return (
     <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-hidden">
       <div className="flex items-center gap-0.5">
@@ -1104,12 +1155,11 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
         }} />
       </div>
       {importing && (
-        <div className="flex flex-col gap-1 text-xs text-muted" role="status">
-          <span className="truncate">{importing.done > 0 ? 'Converting from D-Log' : 'Importing'} {importing.name}… {importing.done > 0 && `${Math.round(importing.done * 100)}%`}</span>
-          <span className="h-[3px] overflow-hidden rounded-full bg-raised"><span className="block h-full bg-fg transition-[width] duration-500 ease-linear" style={{ width: `${importing.done * 100}%` }} /></span>
-        </div>
+        <QueueBar label={`Importing ${importing.at + 1} of ${importing.of}`} done={(importing.at + importing.done) / importing.of}
+          detail={`${importing.done > 0 ? 'Converting from D-Log: ' : ''}${importing.name}`} />
       )}
-      {importError && <p className="rounded-lg bg-raised px-2 py-1.5 text-xs text-danger">{importError}</p>}
+      {loading && <QueueBar label={`Loading clips: ${loading.at} of ${loading.of}`} done={loading.at / loading.of} />}
+      {importError && <p className="max-h-40 overflow-y-auto whitespace-pre-line break-words rounded-lg bg-raised px-2 py-1.5 text-xs text-danger">{importError}</p>}
       {tab === 'sounds' ? <Sounds onAdd={onAdd} /> : <>
       <div className="flex gap-1">
         {(['all', 'video', 'image', 'audio'] as const).map((k) => (
@@ -1124,7 +1174,7 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
             onClick={() => onAdd(m)} title={`${m.label}\nClick to add at the playhead, or drag onto a track.`}
             className="group relative aspect-square overflow-hidden rounded-lg bg-raised text-muted">
             {m.media === 'image' ? <img src={mediaUrl(m.ref)} alt="" loading="lazy" className="size-full object-cover" />
-              : m.media === 'video' ? <video src={`${mediaUrl(m.ref)}#t=0.5`} muted preload="metadata" className="size-full object-cover" />
+              : m.media === 'video' ? pics[`${m.ref.kind}/${m.ref.file}`] && <img src={pics[`${m.ref.kind}/${m.ref.file}`]} alt="" className="size-full object-cover" />
               : <span className="flex size-full flex-col items-center justify-center gap-1 p-1 text-center text-[10px] leading-tight"><AudioLines size={16} /> <span className="line-clamp-2">{m.label}</span></span>}
             <span className="absolute top-1 left-1 rounded bg-black/55 p-0.5 text-white">
               {m.media === 'video' ? <Video size={10} /> : m.media === 'image' ? <ImageIcon size={10} /> : <Music size={10} />}

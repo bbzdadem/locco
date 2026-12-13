@@ -6,6 +6,7 @@ import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
 import { cubeText, curveFn, fromClaude, gradeKey, gradePixel, graded, isConversion, levels, lookOf, lutLabel, lutOf, matchedLook, matchTone, measure, parseCube, sampleCube, toClaude, toneOf, wheelRgb } from '../src/shared/grade'
 import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, nameDate, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
+import { oneAtATime } from '../src/shared/queue'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
 
 const img = (file: string): Attachment => ({ kind: 'uploads', file, name: file, mime: 'image/png' })
@@ -401,3 +402,22 @@ function upgradeForCheck() {
   assert.deepEqual([m.black, m.white], [0.5, 0.5])
   console.log('Grade ok.')
 }
+
+// The queue: one job at a time, in order, and a failed one doesn't stop the rest.
+void (async () => {
+  const run = oneAtATime()
+  let now = 0
+  let most = 0
+  const order: number[] = []
+  const job = (n: number) => run(async () => {
+    most = Math.max(most, ++now)
+    await new Promise((r) => setTimeout(r, 5 - n))
+    now--
+    order.push(n)
+    if (n === 2) throw new Error('no')
+    return n
+  })
+  assert.deepEqual((await Promise.allSettled([1, 2, 3, 4].map(job))).map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled', 'fulfilled'])
+  assert.deepEqual([most, order], [1, [1, 2, 3, 4]])
+  console.log('Queue ok.')
+})()

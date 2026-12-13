@@ -1,11 +1,12 @@
 // The Edit section: editing projects, thumbnails for the timeline, and the ffmpeg export of a whole project.
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { readFile, symlink, unlink, writeFile } from 'node:fs/promises'
+import { readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cubeText, gradeKey, graded, LUT_SIZE } from '../shared/grade'
 import { cubeFor } from './footage'
+import { oneAtATime } from '../shared/queue'
 import { atempo, batchesOf, DUCK, MOVE, sizeOf, upgrade, ZOOM_IN } from '../shared/timeline'
 import type { EditProject, Key, Keys, Look, ProjectRender, Ref, Transition } from '../shared/types'
 import { db, dirs } from './db'
@@ -36,11 +37,17 @@ export function saveVersion(p: EditProject, label: string) {
   db.prepare('DELETE FROM edit_versions WHERE edit_id = ? AND id NOT IN (SELECT id FROM edit_versions WHERE edit_id = ? ORDER BY at DESC LIMIT 30)').run(p.id, p.id)
 }
 
-// A small frame from a video for the timeline, made once and kept next to the media.
+// A small frame from a video for the timeline and the media list, made once and kept next to the media. One at a time and
+// on two threads: decoding 4K takes a lot of memory (150 MB this way, 700 MB on every core), and an edit can have a
+// hundred clips. Written under another name first, so quitting halfway doesn't leave a broken picture behind.
+const thumbQueue = oneAtATime()
 export async function thumb(ref: Ref): Promise<Ref> {
   const file = `thumb-${ref.kind}-${ref.file.replace(/\.[^.]+$/, '')}.jpg`
   const out = join(dirs.media, file)
-  if (!existsSync(out)) await run(ffmpeg(), ['-y', '-hide_banner', '-loglevel', 'error', '-ss', '0.5', '-i', pathOf(ref), '-frames:v', '1', '-vf', 'scale=240:-2', out])
+  const part = `${out}.part.jpg`
+  const make = (at: string) => run(ffmpeg(), ['-y', '-hide_banner', '-loglevel', 'error', '-threads', '2', '-ss', at, '-i', pathOf(ref), '-frames:v', '1', '-vf', 'scale=240:-2', part]).then(() => rename(part, out))
+  // A clip shorter than half a second has no frame there: its first one, then.
+  if (!existsSync(out)) await thumbQueue(async () => existsSync(out) || (await make('0.5').catch(() => make('0'))))
   return { kind: 'media', file }
 }
 
