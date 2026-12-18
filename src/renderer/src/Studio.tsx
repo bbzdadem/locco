@@ -1,27 +1,29 @@
 import {
   Activity, ArrowLeft, AudioLines, Captions, Copy, Download, ListOrdered, FolderOpen, Image as ImageIcon, LoaderCircle, Music, Pause, Play, Plus, Redo2, Scissors, SkipBack, Trash2, TriangleAlert,
   ArrowDown, ArrowLeftRight, ArrowUp, History, Minimize2, PanelLeft, Layers, Maximize2, Mic, RefreshCw, ScanLine, Snowflake, Square, Type, Undo2, Upload, Video, X, ZoomIn, ZoomOut,
-  StickyNote,
+  Smile, Star, StickyNote,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { audible, chapters, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, toFrame, toggleKey, toSrt, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd, nameDate } from '../../shared/timeline'
+import { audible, beatsIn, chapters, overlaps, smoothKeys, TEXT_LOOK, typeTimes, PAUSES, pausesIn, removePauses, duration, ducks, EDIT_VERSION, FRAME_RATES, itemLength, keyAt, layout, MAIN, removeItems, setKeyed, speechSpans, splitAt, splitClip, tiedClip, tiedSound, toFrame, toggleKey, toSrt, trackVolume, TRANSITION_SECONDS, valueAt, videoEnd, nameDate } from '../../shared/timeline'
 import { LOOK_KEYS, lookOf } from '../../shared/grade'
 import { timing } from '../../shared/timing'
 import { adVersions } from '../../shared/ads'
-import type { Aspect, Attachment, EditProject, Episode, ExportRecord, ImageItem, Item, KeyProp, Look, Note, ProjectRender, Ref, Scene, Series, Task, Track, VideoItem } from '../../shared/types'
+import type { Aspect, Attachment, EditProject, Episode, ExportRecord, ImageItem, Item, KeyProp, Look, Note, ProjectRender, Ref, Scene, Series, Task, TextStyle, Track, VideoItem } from '../../shared/types'
 import { isAudio, isVideo } from './Create'
 import { api, errMsg, load, mediaUrl, save, toAttachments } from './lib'
 import { ClaudeGrade, ColourWheel, Conversion, CurveBox, LookPicker, MatchClips, Styles } from './Grading'
 import { Player } from './Player'
 import { Scopes, type ScopeSource } from './Scopes'
 import { allTasks, clipOf, fileOf, getSnapshot, loadAll, synced, type Tasks, updateSeries } from './seriesStore'
-import { pngBytes, textImage } from './textImage'
+import { pngBytes, textCentre, textImage } from './textImage'
+import { Demo } from './Demo'
 import { clipAt, clipName, LABEL, TimelineView, zoomTo } from './TimelineView'
 import { Header, IconButton, SelectChip } from './ui'
 
 type HeaderProps = { collapsed: boolean; onExpand: () => void }
 type MediaKind = 'video' | 'image' | 'audio'
-type Media = { ref: Ref; media: MediaKind; label: string }
+// A meme comes in whole, over a blurred copy of itself where its shape differs from the video's, and with its sound.
+type Media = { ref: Ref; media: MediaKind; label: string; meme?: boolean }
 const ACCEPT_IMPORT = 'video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/aac,audio/webm'
 const kindOfFile = (f: string): MediaKind => (isVideo(f) || /\.(mov|webm)$/i.test(f) && !/audio/.test(f) ? 'video' : isAudio(f) || /\.aac$/i.test(f) ? 'audio' : 'image')
 // Colours for text in the video (any look the video needs; the app itself stays grey).
@@ -161,33 +163,35 @@ export async function toProjectRender(p: EditProject, opts: Pick<ProjectRender, 
   const [textTracks, overlayTracks] = [shownOn('text'), shownOn('video')]
   const layer = (it: Item) => p.tracks.findIndex((t) => t.id === it.track)
   const res = p.resolution ?? '1080p'
-  // A word-by-word caption is one picture per word (that word lit), each up until the next word starts.
-  const shown = p.items.filter((it) => textTracks.has(it.track) && it.text?.trim()).flatMap((it): { it: Item; hl?: number; start: number; length: number; anim?: Item['anim'] }[] => {
-    if (!it.words?.length) return [{ it, hl: undefined, start: it.start, length: itemLength(it), anim: it.anim }]
-    const ws = it.words
-    return ws.map((w, i) => {
-      const from = i ? w.start : 0
-      return { it, hl: i, start: it.start + from, length: (i < ws.length - 1 ? ws[i + 1].start : itemLength(it)) - from, anim: undefined }
-    }).filter((x) => x.length > 0.01)
+  // A word-by-word caption is one picture per word (that word lit), each up until the next word starts; a typed text one
+  // per step of its letters (typeTimes). Only the last goes out; a loop runs on across them (from: seconds into the text).
+  type Shown = { it: Item; hl?: number; upTo?: number; from: number; length: number; enter?: Item['enter']; exit?: Item['exit'] }
+  const shown = p.items.filter((it) => textTracks.has(it.track) && it.text?.trim()).flatMap((it): Shown[] => {
+    const len = itemLength(it)
+    const parts = (cuts: { hl?: number; upTo?: number; from: number }[]) => cuts.map((c, i) => ({ it, ...c, length: (cuts[i + 1]?.from ?? len) - c.from, ...(i === cuts.length - 1 && { exit: it.exit }) })).filter((x) => x.length > 0.01)
+    if (it.words?.length) return parts(it.words.map((w, i) => ({ hl: i, from: i ? w.start : 0 })))
+    if (it.enter === 'type') return parts(typeTimes(it.text ?? '', len).map(([upTo, from]) => ({ upTo, from })))
+    return [{ it, from: 0, length: len, enter: it.enter, exit: it.exit }]
   })
   const texts = await Promise.all(shown.map(async (x) => ({
-    layer: layer(x.it), ref: await api.saveFile(`text-${x.it.id}-${x.hl ?? ''}.png`, 'image/png', pngBytes(textImage(x.it, p.aspect, res, x.hl))), start: x.start, length: x.length, anim: x.anim,
+    layer: layer(x.it), ref: await api.saveFile(`text-${x.it.id}-${x.hl ?? ''}-${x.upTo ?? ''}.png`, 'image/png', pngBytes(textImage(x.it, p.aspect, res, x.hl, x.upTo))),
+    start: x.it.start + x.from, length: x.length, enter: x.enter, exit: x.exit, loop: x.it.loop, loopFrom: x.from, cx: textCentre(x.it).x, cy: textCentre(x.it).y,
   })))
   const speech = speechSpans(p)
-  const sound = (it: Item) => ({ volume: (it.volume ?? 1) * trackVolume(p, it.track), fadeIn: it.fadeIn ?? 0, fadeOut: it.fadeOut ?? 0, balance: it.balance ?? 0, keys: it.keys })
+  const sound = (it: Item) => ({ volume: (it.volume ?? 1) * trackVolume(p, it.track), fadeIn: it.fadeIn ?? 0, fadeOut: it.fadeOut ?? 0, balance: it.balance ?? 0, clean: it.clean, voice: it.voice, keys: it.keys })
   return {
     name: p.title, aspect: p.aspect, fps: p.fps, texts, resolution: res, background: p.background ?? '#000000', normalize: p.normalize !== false, ...opts,
     main: p.items.filter((it) => it.track === MAIN && it.ref).map((it) => ({
       ...sound(it), ref: it.ref!, media: it.media === 'image' ? 'image' : 'video', start: it.start, in: it.in ?? 0, out: it.out ?? 0, length: itemLength(it), speed: it.speed ?? 1, reverse: !!it.reverse,
-      fit: it.fit ?? 'fill', pan: it.pan ?? 0, tilt: it.tilt ?? 0, zoom: it.zoom ?? 1, flip: !!it.flip, sound: !!it.sound && audible(p, it.track), motion: it.motion, transition: it.transition, look: lookOf(it),
+      fit: it.fit ?? 'fill', pan: it.pan ?? 0, tilt: it.tilt ?? 0, zoom: it.zoom ?? 1, flip: !!it.flip, sound: !!it.sound && audible(p, it.track), motion: it.motion, transition: it.transition, look: lookOf(it), fx: it.fx, censor: it.censor,
     })),
     overlays: p.items.filter((it) => overlayTracks.has(it.track) && it.ref).map((it) => ({
       ...sound(it), layer: layer(it), ref: it.ref!, media: it.media === 'image' ? 'image' : 'video', start: it.start, in: it.in ?? 0, out: it.out ?? 0, length: itemLength(it), speed: it.speed ?? 1,
-      x: it.x ?? 0.5, y: it.y ?? 0.5, scale: it.scale ?? 0.4, rotate: it.rotate ?? 0, opacity: it.opacity ?? 1, crop: it.crop, flip: !!it.flip, sound: !!it.sound && audible(p, it.track), look: lookOf(it),
+      x: it.x ?? 0.5, y: it.y ?? 0.5, scale: it.scale ?? 0.4, rotate: it.rotate ?? 0, opacity: it.opacity ?? 1, crop: it.crop, flip: !!it.flip, sound: !!it.sound && audible(p, it.track), look: lookOf(it), enter: it.enter, exit: it.exit, loop: it.loop, chroma: it.chroma, blend: it.blend,
     })),
     // Music is lowered under speech: the speech spans, in the item's own seconds.
     audio: p.items.filter((it) => it.media === 'audio' && it.ref && audible(p, it.track)).map((it) => ({
-      ...sound(it), ref: it.ref!, start: it.start, in: it.in ?? 0, out: it.out ?? 0, speed: it.speed ?? 1, duckTo: it.duckTo ?? 0.3,
+      ...sound(it), ref: it.ref!, start: it.start, in: it.in ?? 0, out: it.out ?? 0, speed: it.speed ?? 1, reverse: !!it.reverse, duckTo: it.duckTo ?? 0.3,
       duck: ducks(p, it) ? speech.map(([a, b]) => [+(a - it.start).toFixed(3), +(b - it.start).toFixed(3)] as [number, number]).filter(([, b]) => b > 0) : undefined,
     })),
   }
@@ -205,6 +209,9 @@ function withHook(p: EditProject, from: Scene, to: Scene, t: Tasks): EditProject
   const end = Math.max(0, ...slot.map((it) => it.start + itemLength(it)))
   const gone = new Set<string>()
   for (const it of q.items) {
+    // The old hook's extracted sound goes; the new hook's clip is heard itself.
+    const clip = b && tiedClip(q, it)
+    if (clip && slot.includes(clip)) (gone.add(it.id), clip.media === 'video' && (clip.sound = true))
     if (it.ref?.file === a && b) it.ref = { kind: 'media', file: b }
     if (it.text !== undefined) {
       if (it.words && it.start < end) gone.add(it.id)
@@ -262,7 +269,7 @@ function ProjectList({ header, projects, onOpen, refresh }: { header: HeaderProp
           {projects.length > 0 && (
             <div className="flex flex-col gap-1">
               <h2 className="mb-1 font-medium">Your edits</h2>
-              {projects.map((p) => (
+              {[...projects].sort((a, b) => +!!b.starred - +!!a.starred).map((p) => (
                 <div key={p.id} className="group flex items-center gap-3 rounded-xl px-3 py-2 hover:bg-raised">
                   <button type="button" onClick={() => onOpen(p.id)} className="flex min-w-0 flex-1 flex-col text-left">
                     <span className="truncate font-medium">{p.title}</span>
@@ -276,9 +283,12 @@ function ProjectList({ header, projects, onOpen, refresh }: { header: HeaderProp
                     </>
                   ) : (
                     <>
+                      <IconButton title={p.starred ? 'Unstar: takes it out of Library › Animations' : 'Star: its layers and sounds go in Library › Animations, in every edit of this shape'}
+                        className={`size-7 ${p.starred ? '' : 'hidden group-hover:inline-flex'}`}
+                        onClick={() => void api.saveEdit({ ...p, starred: !p.starred }).then(refresh)}><Star size={14} fill={p.starred ? 'currentColor' : 'none'} /></IconButton>
                       {/* A copy to try another cut: same clips, text and sound; its own exports, and no longer tied to a series episode. */}
                       <IconButton title="Duplicate edit" className="hidden size-7 group-hover:inline-flex"
-                        onClick={() => { const { episode: _, ...rest } = structuredClone(p); void api.saveEdit({ ...rest, id: crypto.randomUUID(), title: `${p.title} (copy)`, exports: [], createdAt: Date.now() }).then(refresh) }}><Copy size={14} /></IconButton>
+                        onClick={() => { const { episode: _, starred: __, ...rest } = structuredClone(p); void api.saveEdit({ ...rest, id: crypto.randomUUID(), title: `${p.title} (copy)`, exports: [], createdAt: Date.now() }).then(refresh) }}><Copy size={14} /></IconButton>
                       <IconButton title="Delete edit" className="hidden size-7 group-hover:inline-flex" onClick={() => setConfirm(p.id)}><Trash2 size={14} /></IconButton>
                     </>
                   )}
@@ -310,7 +320,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   const [sel, setSel] = useState<string | null>(null)
   // Shift- or ⌘-clicked items join the selection (sel stays the one the inspector shows).
   const [picked, setPicked] = useState<string[]>([])
-  const [waves, setWaves] = useState<Record<string, string>>({})
+  const [waves, setWaves] = useState<Record<string, Uint8Array>>({})
   const [rec, setRec] = useState<{ stop: () => void; since: number } | null>(null)
   const [, tick] = useState(0)
   const [exportPanel, setExportPanel] = useState(false)
@@ -332,6 +342,9 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   const [srt, marks] = exportPanel ? [toSrt(p, part ?? undefined), chapters(p, part ?? undefined)] : ['', { text: '' }]
   const [pps, setPps] = useState(60)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
+  const [proxies, setProxies] = useState<Record<string, Ref>>({})
+  const [stickers, setStickers] = useState(false)
+  const [making, setMaking] = useState(0)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [exported, setExported] = useState<string | null>(null)
@@ -398,6 +411,8 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
     change((x) => {
       const it = x.items.find((y) => y.id === sel)
       if (!it) return
+      // A video-track clip's dot is its censor box.
+      if (it.track === MAIN) return void (it.censor && (it.censor = { ...it.censor, x: px, y: py }))
       const group = it.words ? x.items.filter((y) => y.track === it.track && y.words) : [it]
       // A keyframed place moves its key at the playhead.
       group.forEach((y) => {
@@ -418,8 +433,13 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       if (asked.current.has(key)) continue
       asked.current.add(key)
       if (it.media === 'image') setThumbs((m) => ({ ...m, [key]: mediaUrl(it.ref!) }))
-      else if (it.media === 'video') void api.thumb(it.ref).then((r) => setThumbs((m) => ({ ...m, [key]: mediaUrl(r) })), () => {})
-      else if (it.media === 'audio') void api.waveform(it.ref).then((r) => setWaves((m) => ({ ...m, [key]: mediaUrl(r) })), () => {})
+      else if (it.media === 'video') {
+        void api.thumb(it.ref).then((r) => setThumbs((m) => ({ ...m, [key]: mediaUrl(r) })), () => {})
+        // A 4K clip's smaller copy, for the preview (see proxy() in main/editor).
+        setMaking((n) => n + 1)
+        void api.proxy(it.ref).then((r) => r && setProxies((m) => ({ ...m, [key]: r })), () => {}).finally(() => setMaking((n) => n - 1))
+      }
+      else if (it.media === 'audio') void api.waveform(it.ref).then((r) => setWaves((m) => ({ ...m, [key]: r })), () => {})
     }
   }, [p.items])
 
@@ -448,7 +468,9 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   // Split and freeze say why when there's nothing to do at the playhead.
   const splitHere = () => {
     const under = (it: Item) => time > it.start && time < it.start + itemLength(it)
-    const target = p.items.find((it) => it.id === sel && under(it)) ?? p.items.find((it) => it.track === MAIN && under(it))
+    const on = p.items.find((it) => it.id === sel && under(it))
+    // A connected sound is cut with its clip.
+    const target = (on && tiedClip(p, on)) ?? on ?? p.items.find((it) => it.track === MAIN && under(it))
     if (!target || !splitAt(target, time, '')) return setError('Nothing to split here: move the playhead inside a clip, not onto its edge.')
     setError('')
     change((x) => void splitClip(x, target.id, time, () => crypto.randomUUID()))
@@ -476,7 +498,8 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   }
   // Copy, paste (at the playhead) and duplicate (right after). Video-track clips are inserted where they land.
   const copy = () => {
-    const items = structuredClone(p.items.filter((it) => chosen.includes(it.id)))
+    // A clip's connected sound is copied with it.
+    const items = structuredClone(p.items.filter((it) => chosen.includes(it.id) || (it.tied && chosen.includes(it.link!))))
     if (items.length) clipboard = { items, tracks: structuredClone(p.tracks.filter((t) => items.some((it) => it.track === t.id))) }
   }
   const paste = (at = time) => {
@@ -485,7 +508,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
     const first = Math.min(...items.map((it) => it.start))
     // New ids; what was linked to a pasted clip is linked to its copy (and moves with it), anything else loses its link.
     const ids = new Map(items.map((it) => [it.id, crypto.randomUUID()]))
-    const fresh = (it: Item): Item => ({ ...structuredClone(it), id: ids.get(it.id)!, link: it.link && ids.get(it.link) })
+    const fresh = (it: Item): Item => ({ ...structuredClone(it), id: ids.get(it.id)!, link: it.link && ids.get(it.link), ...(it.tied && !ids.has(it.link!) && { tied: undefined }) })
     change((x) => {
       // From another edit: each track lands on this edit's track of the same kind and name, or a new one like it.
       const onto = new Map<string, string>()
@@ -505,6 +528,16 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       for (const it of items.filter((y) => y.track !== MAIN).map(moved).filter((y) => x.tracks.some((t) => t.id === y.track)))
         x.items.push(it.link && ids.has(it.link) ? fresh(it) : { ...fresh(it), start: +(at + it.start - first).toFixed(3) })
     })
+  }
+  // A starred edit's layers and sounds (not its main clips, which are only there to show it off), put in at the playhead
+  // as a paste is.
+  const addAnimation = (a: EditProject) => {
+    const items = structuredClone(a.items.filter((it) => it.track !== MAIN && !it.tied))
+    if (!items.length) return
+    const keep = clipboard
+    clipboard = { items, tracks: structuredClone(a.tracks.filter((t) => items.some((it) => it.track === t.id))) }
+    paste()
+    clipboard = keep
   }
   const duplicate = () => {
     copy()
@@ -563,7 +596,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
   // Keyboard shortcuts, the same keys as CapCut where it has one. Typing in a field never triggers them.
   // Moves the selected text, sound and overlays along the timeline (video-track clips stay back to back).
   const nudge = (d: number) => {
-    const ids = chosen.filter((id) => p.items.find((it) => it.id === id)?.track !== MAIN)
+    const ids = chosen.map((id) => { const it = p.items.find((x) => x.id === id)!; return tiedClip(p, it) ?? it }).filter((it) => it.track !== MAIN).map((it) => it.id)
     if (ids.length) change((x) => void x.items.forEach((it) => ids.includes(it.id) && (it.start = Math.max(0, toFrame(it.start + d, x.fps)))))
   }
   // The playhead to the previous or next cut on any track, or marker.
@@ -659,7 +692,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       // On an overlay track a picture or clip sits where it's dropped, a third of the way down, 40% wide.
       if (m.media !== 'audio' && track?.kind === 'video' && track.id !== MAIN) {
         const base = { id, track: track.id, start: +t.toFixed(3), label: m.label, ref: m.ref, x: 0.5, y: 0.33, scale: 0.4 }
-        x.items.push(m.media === 'image' ? { ...base, media: 'image', duration: 3 } : { ...base, ...conv, media: 'video', source: src, in: 0, out: src || 5, speed: 1, hold: 0, sound: false, volume: 1 })
+        x.items.push(m.media === 'image' ? { ...base, media: 'image', duration: 3 } : { ...base, ...conv, media: 'video', source: src, in: 0, out: src || 5, speed: 1, hold: 0, sound: !!m.meme, volume: 1 })
         return
       }
       if (m.media !== 'audio') {
@@ -667,7 +700,7 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
         const main = x.items.filter((it) => it.track === MAIN)
         main.splice(at, 0, m.media === 'image'
           ? { id, track: MAIN, start: 0, label: m.label, ref: m.ref, media: 'image', duration: 3, pan: 0, zoom: 1 }
-          : { id, track: MAIN, start: 0, label: m.label, ref: m.ref, ...conv, media: 'video', source: src, in: 0, out: src || 5, speed: 1, pan: 0, zoom: 1, hold: 0, sound: true, volume: 1 })
+          : { id, track: MAIN, start: 0, label: m.label, ref: m.ref, ...conv, media: 'video', source: src, in: 0, out: src || 5, speed: 1, pan: 0, zoom: 1, hold: 0, sound: true, volume: 1, ...(m.meme && { fit: 'blur' as const }) })
         x.items = [...main, ...x.items.filter((it) => it.track !== MAIN)]
         return
       }
@@ -683,19 +716,18 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
     setSel(id)
   }
   // Extract sound: the clip's sound becomes its own audio item right under it (on a free audio track) and the clip goes
-  // silent, so the sound can be moved, trimmed, faded or kept after the picture is cut.
+  // silent. The two stay connected (moved, trimmed, cut and sped up together) until it's disconnected in its settings.
   async function extract(it: Item) {
     setError('')
     try {
-      const { ref, seconds } = await api.extractSound(it.ref!, it.in ?? 0, it.out ?? 0, it.speed ?? 1, !!it.reverse)
+      const { ref, seconds } = await api.extractSound(it.ref!)
       const id = crypto.randomUUID()
       change((x) => {
-        const free = (tr: Track) => !x.items.some((y) => y.track === tr.id && y.start < it.start + seconds && it.start < y.start + itemLength(y))
+        const free = (tr: Track) => !x.items.some((y) => y.track === tr.id && y.start < it.start + itemLength(it) && it.start < y.start + itemLength(y))
         let target = x.tracks.find((tr) => tr.kind === 'audio' && free(tr))
         if (!target) x.tracks.push((target = { id: crypto.randomUUID(), kind: 'audio', name: `Audio ${x.tracks.filter((tr) => tr.kind === 'audio').length + 1}` }))
-        // Linked to its clip, so it moves, is cut and is deleted with it.
-        x.items.push({ id, track: target.id, start: it.start, label: `${it.label} (sound)`, ref, media: 'audio', source: seconds, in: 0, out: seconds, volume: it.volume ?? 1, fadeIn: 0, fadeOut: 0,
-          link: it.track === MAIN ? it.id : undefined })
+        x.items.push({ id, track: target.id, start: it.start, label: `${it.label} (sound)`, ref, media: 'audio', source: seconds, in: it.in ?? 0, out: it.out ?? 0, speed: it.speed ?? 1,
+          volume: it.volume ?? 1, fadeIn: it.fadeIn ?? 0, fadeOut: it.fadeOut ?? 0, balance: it.balance, ...(it.keys?.volume && { keys: { volume: it.keys.volume } }), link: it.id, tied: true })
         const clip = x.items.find((y) => y.id === it.id)
         if (clip) clip.sound = false
       })
@@ -704,13 +736,13 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       setError(errMsg(e))
     }
   }
-  function addText(text = 'Your text', at = time, len = 3, style: Item['style'] = 'caption') {
+  function addText(text = 'Your text', at = time, len = 3, style: Item['style'] = 'caption', extra: Partial<Item> = {}) {
     const id = crypto.randomUUID()
     const on = [selTrack, p.items.find((x) => x.id === sel)?.track]
     change((x) => {
       let tr = on.map((t) => x.tracks.find((y) => y.id === t && y.kind === 'text')).find(Boolean) ?? x.tracks.find((t) => t.kind === 'text')
       if (!tr) x.tracks.splice(1, 0, (tr = { id: crypto.randomUUID(), kind: 'text', name: 'Text' }))
-      x.items.push({ id, track: tr.id, start: +at.toFixed(3), label: 'Text', text, style, position: style === 'title' ? 'middle' : 'bottom', duration: len })
+      x.items.push({ id, track: tr.id, start: +at.toFixed(3), label: 'Text', text, style, position: style === 'title' ? 'middle' : 'bottom', duration: len, ...extra } as Item)
     })
     setSel(id)
   }
@@ -976,12 +1008,13 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
       )}
 
       <div className="flex min-h-0 flex-[3] gap-3 px-4">
-        <Bin p={p} onAdd={(m) => void add(m)} onImport={(a) => change((x) => void x.imports.push(...a.filter((i) => !x.imports.some((y) => y.file === i.file))))} />
+        <Bin p={p} onAdd={(m) => void add(m)} onAnimation={addAnimation} onImport={(a) => change((x) => void x.imports.push(...a.filter((i) => !x.imports.some((y) => y.file === i.file))))} />
         <div className="flex min-w-0 flex-1 flex-col items-center gap-2">
           <div className="flex min-h-0 w-full flex-1 gap-3">
-          <div ref={stage} className={`flex items-center justify-center [container-type:size] ${big ? 'fixed inset-0 z-[100] bg-black p-4' : 'min-h-0 min-w-0 flex-1'}`}>
+          <div ref={stage} className={`flex items-center justify-center [container-type:size] ${big ? 'fixed inset-0 z-[100] bg-black p-4' : 'relative min-h-0 min-w-0 flex-1'}`}>
             {big && <IconButton title="Exit full screen (Esc)" className="absolute top-4 right-4 z-10 bg-black/50 text-white" onClick={fullScreen}><Minimize2 size={15} /></IconButton>}
-            <Player p={p} time={time} playing={playing} rate={rate} onTime={setTime} onEnd={() => setPlaying(false)} guides={guides} selected={selected} onPlace={place} scopes={scopeSource} />
+            <Player p={p} time={time} playing={playing} rate={rate} onTime={setTime} onEnd={() => setPlaying(false)} guides={guides} selected={selected} onPlace={place} scopes={scopeSource} proxies={proxies} />
+            {making > 0 && !big && <span className="pointer-events-none absolute bottom-1 rounded-full bg-black/50 px-2 py-0.5 text-[11px] text-white/80">Checking clips for preview copies ({making} left): 4K may stutter until they're made</span>}
           </div>
           {scopes && !big && <Scopes source={scopeSource} />}
           </div>
@@ -1015,6 +1048,15 @@ function ProjectEditor({ header, initial, onBack }: { header: HeaderProps; initi
           <button type="button" title="Record a voice-over from the mic, starting at the playhead while the video plays. Use headphones." onClick={record}
             className={`${chip(!!rec)} inline-flex items-center gap-1.5`}>{rec ? <><Square size={11} fill="currentColor" /> Stop {fmt((Date.now() - rec.since) / 1000)}</> : <><Mic size={13} /> Voice-over</>}</button>
           <button type="button" title="Add text at the playhead" onClick={() => addText()} className={`${chip(false)} inline-flex items-center gap-1.5`}><Type size={13} /> Text</button>
+          <span className="relative">
+            <button type="button" title="An emoji sticker at the playhead: it pops in and bounces (change that under Timing)" aria-expanded={stickers} onClick={() => setStickers((v) => !v)} className={`${chip(stickers)} inline-flex items-center gap-1.5`}><Smile size={13} /> Sticker</button>
+            {stickers && (
+              <div className="absolute bottom-full left-0 z-50 mb-1 grid w-64 grid-cols-8 gap-0.5 rounded-lg border border-line bg-bg p-1.5 shadow-lg">
+                {STICKERS.map((e) => <button key={e} type="button" aria-label={`Sticker ${e}`} className="rounded p-1 text-lg hover:bg-raised"
+                  onClick={() => (setStickers(false), addText(e, time, 2, 'title', { label: 'Sticker', size: 2.4, outline: 0, enter: 'pop', exit: 'pop', loop: 'bounce', y: 0.4, x: 0.5 }))}>{e}</button>)}
+              </div>
+            )}
+          </span>
           <button type="button" title="A sticky note at the playhead, for yourself (N). Never in the video" onClick={addNote} className={`${chip(false)} inline-flex items-center gap-1.5`}><StickyNote size={13} /> Note</button>
           <button type="button" disabled={!!busy} title="Word-by-word captions from the voices and clips with sound (transcribed on kie, a few credits a minute)" onClick={autoCaptions}
             className={`${chip(false)} inline-flex items-center gap-1.5 disabled:opacity-40`}>{busy === 'captions' ? <LoaderCircle size={13} className="animate-spin" /> : <Captions size={13} />} Auto captions</button>
@@ -1059,8 +1101,8 @@ function QueueBar({ label, done, detail }: { label: string; done: number; detail
 }
 
 // Media to put on the timeline: the episode's own pieces, everything locco made, and files you import.
-function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void; onImport: (a: Attachment[]) => void }) {
-  const [tab, setTab] = useState<'locco' | 'imported' | 'sounds'>('locco')
+function Bin({ p, onAdd, onAnimation, onImport }: { p: EditProject; onAdd: (m: Media) => void; onAnimation: (a: EditProject) => void; onImport: (a: Attachment[]) => void }) {
+  const [tab, setTab] = useState<'locco' | 'imported' | 'library'>('locco')
   const [kind, setKind] = useState<MediaKind | 'all'>('all')
   const [tasks, setTasks] = useState<Task[]>([])
   const picker = useRef<HTMLInputElement>(null)
@@ -1103,7 +1145,20 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
   }, [undated.map((a) => a.file).join()])
   const madeAt = (a: Attachment) => a.created ?? nameDate(a.name) ?? dates[a.file] ?? Number.MAX_SAFE_INTEGER
   const imported: Media[] = [...p.imports].sort((a, b) => madeAt(a) - madeAt(b)).map((a) => ({ ref: { kind: a.kind, file: a.file }, media: kindOfFile(a.name), label: a.name }))
-  const list = (tab === 'locco' ? made : imported).filter((m) => kind === 'all' || m.media === kind)
+  // The library: sounds and meme clips that are there in every project, and the starred edits of this one's shape.
+  const [shelf, setShelf] = useState<'sounds' | 'memes' | 'animations'>('sounds')
+  const [anims, setAnims] = useState<EditProject[]>([])
+  const inAnims = tab === 'library' && shelf === 'animations'
+  useEffect(() => {
+    if (inAnims) void api.edits().then((all) => setAnims(all.filter((x) => x.starred && x.id !== p.id && x.aspect === p.aspect)))
+  }, [inAnims])
+  const [memes, setMemes] = useState<Media[]>([])
+  const [find, setFind] = useState('')
+  const inMemes = tab === 'library' && shelf === 'memes'
+  useEffect(() => {
+    if (inMemes) void api.memes().then((all) => setMemes(all.map((x) => ({ ref: { kind: 'media', file: x.id }, media: 'video', label: x.label, meme: true }))))
+  }, [inMemes])
+  const list = tab === 'library' ? (inMemes ? memes.filter((m) => m.label.toLowerCase().includes(find.trim().toLowerCase())) : []) : (tab === 'locco' ? made : imported).filter((m) => kind === 'all' || m.media === kind)
   // A still picture for every video in the list, asked for one after another (a video element per tile would open them all
   // at once: 60 camera clips took 14 GB). Ones that can't be made (the drive isn't connected) are tried again when you
   // come back to the window.
@@ -1115,7 +1170,7 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
     addEventListener('focus', h)
     return () => removeEventListener('focus', h)
   }, [])
-  const videos = tab === 'sounds' ? [] : list.filter((m) => m.media === 'video')
+  const videos = list.filter((m) => m.media === 'video')
   useEffect(() => {
     const todo = videos.filter((m) => !pics[`${m.ref.kind}/${m.ref.file}`])
     let live = true
@@ -1140,10 +1195,10 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
   return (
     <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-hidden">
       <div className="flex items-center gap-0.5">
-        {(['locco', 'imported', 'sounds'] as const).map((k) => (
-          <button key={k} type="button" onClick={() => setTab(k)} title={k === 'locco' ? 'Everything made in locco' : undefined}
+        {(['locco', 'imported', 'library'] as const).map((k) => (
+          <button key={k} type="button" onClick={() => setTab(k)} title={k === 'locco' ? 'Everything made in locco' : k === 'library' ? 'Sounds, memes and your starred animations, ready to use' : undefined}
             className={`h-8 shrink-0 rounded-full px-2.5 text-[13px] whitespace-nowrap ${tab === k ? 'bg-raised font-medium text-fg' : 'text-muted hover:text-fg'}`}>
-            {k === 'locco' ? 'Generated' : k === 'sounds' ? 'Sounds' : 'Imported'}
+            {k === 'locco' ? 'Generated' : k === 'library' ? 'Library' : 'Imported'}
             {k === 'imported' && p.imports.length > 0 && <span className="ml-1 text-faint tabular-nums">{p.imports.length}</span>}
           </button>
         ))}
@@ -1160,31 +1215,40 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
       )}
       {loading && <QueueBar label={`Loading clips: ${loading.at} of ${loading.of}`} done={loading.at / loading.of} />}
       {importError && <p className="max-h-40 overflow-y-auto whitespace-pre-line break-words rounded-lg bg-raised px-2 py-1.5 text-xs text-danger">{importError}</p>}
-      {tab === 'sounds' ? <Sounds onAdd={onAdd} /> : <>
-      <div className="flex gap-1">
+      {tab === 'library' && (
+        <div className="flex gap-1">
+          {(['sounds', 'memes', 'animations'] as const).map((k) => (
+            <button key={k} type="button" onClick={() => setShelf(k)} className={`h-7 rounded-full px-2.5 text-xs ${shelf === k ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>{k === 'sounds' ? 'Sounds' : k === 'memes' ? 'Memes' : 'Animations'}</button>
+          ))}
+        </div>
+      )}
+      {inMemes && <input type="search" aria-label="Find a meme" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find a meme" className="h-8 shrink-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] focus:border-fg" />}
+      {inAnims ? <Animations list={anims} aspect={p.aspect} onAdd={onAnimation} /> : tab === 'library' && !inMemes ? <Sounds onAdd={onAdd} /> : <>
+      {!inMemes && <div className="flex gap-1">
         {(['all', 'video', 'image', 'audio'] as const).map((k) => (
           <button key={k} type="button" onClick={() => setKind(k)} className={`h-7 rounded-full px-2.5 text-xs ${kind === k ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
             {k === 'all' ? 'All' : k === 'video' ? 'Video' : k === 'image' ? 'Images' : 'Audio'}
           </button>
         ))}
-      </div>
-      <div className="grid flex-1 auto-rows-min grid-cols-3 gap-1.5 overflow-y-auto pb-2">
+      </div>}
+      <div className={`grid flex-1 auto-rows-min ${inMemes ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5 overflow-y-auto pb-2`}>
         {list.map((m) => (
           <button key={`${m.ref.kind}/${m.ref.file}`} type="button" draggable onDragStart={(e) => e.dataTransfer.setData('text/x-locco', JSON.stringify(m))}
             onClick={() => onAdd(m)} title={`${m.label}\nClick to add at the playhead, or drag onto a track.`}
-            className="group relative aspect-square overflow-hidden rounded-lg bg-raised text-muted">
+            className={`group relative ${m.meme ? 'aspect-4/3' : 'aspect-square'} overflow-hidden rounded-lg bg-raised text-muted`}>
             {m.media === 'image' ? <img src={mediaUrl(m.ref)} alt="" loading="lazy" className="size-full object-cover" />
               : m.media === 'video' ? pics[`${m.ref.kind}/${m.ref.file}`] && <img src={pics[`${m.ref.kind}/${m.ref.file}`]} alt="" className="size-full object-cover" />
               : <span className="flex size-full flex-col items-center justify-center gap-1 p-1 text-center text-[10px] leading-tight"><AudioLines size={16} /> <span className="line-clamp-2">{m.label}</span></span>}
             <span className="absolute top-1 left-1 rounded bg-black/55 p-0.5 text-white">
               {m.media === 'video' ? <Video size={10} /> : m.media === 'image' ? <ImageIcon size={10} /> : <Music size={10} />}
             </span>
+            {m.meme && <span className="absolute inset-x-0 bottom-0 bg-black/60 px-1.5 py-1 text-left text-[11px] leading-tight text-white">{m.label}</span>}
             <span className="absolute inset-0 hidden items-center justify-center bg-black/35 text-white group-hover:flex"><Plus size={18} /></span>
           </button>
         ))}
         {!list.length && (
-          <p className="col-span-3 px-1 py-6 text-center text-xs text-faint">
-            {tab === 'imported' ? <>Nothing imported yet. <button type="button" className="underline" onClick={() => picker.current?.click()}>Import files</button>: videos, images, music, voice-overs.</> : 'Nothing here yet.'}
+          <p className="col-span-full px-1 py-6 text-center text-xs text-faint">
+            {tab === 'imported' ? <>Nothing imported yet. <button type="button" className="underline" onClick={() => picker.current?.click()}>Import files</button>: videos, images, music, voice-overs.</> : inMemes && find ? 'No meme with that name.' : 'Nothing here yet.'}
           </p>
         )}
       </div>
@@ -1193,10 +1257,29 @@ function Bin({ p, onAdd, onImport }: { p: EditProject; onAdd: (m: Media) => void
   )
 }
 
+// Starred edits of this shape: click one to put its layers and sounds in at the playhead.
+function Animations({ list, aspect, onAdd }: { list: EditProject[]; aspect: Aspect; onAdd: (a: EditProject) => void }) {
+  return (
+    <div className="flex flex-1 flex-col gap-1 overflow-y-auto pb-2">
+      {list.map((a) => {
+        const its = a.items.filter((it) => it.track !== MAIN && !it.tied)
+        const len = its.length ? Math.max(...its.map((it) => it.start + itemLength(it))) - Math.min(...its.map((it) => it.start)) : 0
+        return (
+          <button key={a.id} type="button" onClick={() => onAdd(a)} title={`${a.title}\nClick to put it in at the playhead.`} className="flex flex-col rounded-lg px-2.5 py-2 text-left hover:bg-raised">
+            <span className="flex items-center gap-1.5 text-[13px] font-medium"><Star size={12} fill="currentColor" className="shrink-0" /><span className="truncate">{a.title}</span></span>
+            <span className="text-xs text-faint tabular-nums">{fmt(len)} · {its.length} layers and sounds</span>
+          </button>
+        )
+      })}
+      {!list.length && <p className="px-1 py-6 text-center text-xs text-faint">No starred {aspect} edits yet. Star one in the Edit list to keep its layers and sounds here.</p>}
+    </div>
+  )
+}
+
 // Sound effects: the built-in ones are made on this Mac the first time (free); anything else is described and made by
 // ElevenLabs on your plan. Click one to put it at the playhead.
 function Sounds({ onAdd }: { onAdd: (m: Media) => void }) {
-  const [list, setList] = useState<{ id: string; label: string }[]>([])
+  const [list, setList] = useState<{ id: string; label: string; pack: boolean }[]>([])
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [ask, setAsk] = useState('')
@@ -1215,27 +1298,39 @@ function Sounds({ onAdd }: { onAdd: (m: Media) => void }) {
     }
   }
   // ElevenLabs answers in seconds; the job is kept in Create like any other.
-  const describe = () => go('describe', async () => {
-    const [id] = await api.generate({ modelId: 'el-sfx', variant: 'text', prompt: ask.trim(), input: { duration_seconds: len }, count: 1 })
-    for (let i = 0; i < 90; i++) {
+  const eleven = async (modelId: string, prompt: string, input: Record<string, unknown>): Promise<Ref> => {
+    const [id] = await api.generate({ modelId, variant: 'text', prompt, input, count: 1 })
+    for (let i = 0; i < 180; i++) {
       await new Promise((r) => setTimeout(r, 1000))
       const t = (await api.tasks()).find((x) => x.id === id)
       if (t?.state === 'fail') throw new Error(t.error || 'ElevenLabs couldn’t make that sound.')
       if (t?.state === 'success') return { kind: 'media', file: t.files[0] }
     }
-    throw new Error('The sound took too long. Try again.')
-  }, ask.trim().slice(0, 40))
+    throw new Error('ElevenLabs took too long. Try again.')
+  }
+  const describe = () => go('describe', () => eleven('el-sfx', ask.trim(), { duration_seconds: len }), ask.trim().slice(0, 40))
+  // A voice-over: what's typed, read by one of your ElevenLabs voices (v3 reads the most languages, Azerbaijani too).
+  const [voices, setVoices] = useState<{ id: string; name: string }[]>([])
+  const [voice, setVoice] = useState('')
+  const [script, setScript] = useState('')
+  useEffect(() => void api.elevenVoices().then((v) => (setVoices(v), setVoice((cur) => cur || v[0]?.id || ''))).catch(() => {}), [])
+  const speak = () => go('speak', () => eleven('el-tts', script.trim(), { voice, model_id: 'eleven_v3' }), `Voice-over: ${script.trim().slice(0, 30)}`)
+  const grid = (pack: boolean) => (
+    <div className="grid grid-cols-2 gap-1.5">
+      {list.filter((x) => x.pack === pack).map((x) => (
+        <button key={x.id} type="button" disabled={!!busy} onClick={() => go(x.id, () => api.sound(x.id), x.label)} title="Add at the playhead"
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-raised px-2.5 text-left hover:bg-line disabled:opacity-50">
+          {busy === x.id ? <LoaderCircle size={13} className="animate-spin" /> : <AudioLines size={13} className="text-muted" />} {x.label}
+        </button>
+      ))}
+    </div>
+  )
   return (
     <div className="flex flex-1 flex-col gap-2 overflow-y-auto pb-2 text-[13px]">
-      <div className="grid grid-cols-2 gap-1.5">
-        {list.map((x) => (
-          <button key={x.id} type="button" disabled={!!busy} onClick={() => go(x.id, () => api.sound(x.id), x.label)} title="Add at the playhead"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-raised px-2.5 text-left hover:bg-line disabled:opacity-50">
-            {busy === x.id ? <LoaderCircle size={13} className="animate-spin" /> : <AudioLines size={13} className="text-muted" />} {x.label}
-          </button>
-        ))}
-      </div>
+      {grid(false)}
       <p className="text-xs text-faint">Made on your Mac, free.</p>
+      {list.some((x) => x.pack) && <span className="mt-2 text-xs text-muted">Reactions and voices</span>}
+      {grid(true)}
       <div className="mt-2 flex flex-col gap-1.5">
         <span className="text-xs text-muted">Any other sound (ElevenLabs, your plan)</span>
         <input aria-label="Describe a sound" value={ask} onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ask.trim() && !busy && describe()}
@@ -1249,6 +1344,21 @@ function Sounds({ onAdd }: { onAdd: (m: Media) => void }) {
             <option value="auto">Auto</option>
           </select>
         </div>
+      </div>
+      <div className="mt-2 flex flex-col gap-1.5">
+        <span className="text-xs text-muted">Voice-over (ElevenLabs, your plan)</span>
+        {voices.length ? <>
+          <textarea aria-label="Voice-over text" value={script} onChange={(e) => setScript(e.target.value)} rows={3} placeholder="What the voice says"
+            className="resize-y rounded-lg border border-line bg-bg px-2.5 py-2 focus:border-fg" />
+          <div className="flex items-center gap-1.5">
+            <button type="button" disabled={!script.trim() || !voice || !!busy} onClick={speak} className={`${chip(false)} inline-flex w-fit items-center gap-1.5 disabled:opacity-40`}>
+              {busy === 'speak' ? <LoaderCircle size={13} className="animate-spin" /> : <Plus size={13} />} Read and add
+            </button>
+            <select aria-label="Voice" value={voice} onChange={(e) => setVoice(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-1.5 text-[13px]">
+              {voices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          </div>
+        </> : <p className="text-xs text-faint">Save your ElevenLabs key in Settings to make voice-overs here.</p>}
       </div>
       {error && <p className="text-xs text-danger">{error}</p>}
     </div>
@@ -1370,6 +1480,11 @@ function Keyed({ it, prop, label, local, min, max, step, plain, show, set, chang
         <button type="button" disabled={!over} aria-pressed={on} onClick={() => change((x) => toggleKey(x, prop, local, value))}
           title={!over ? 'Move the playhead over it to add a key' : on ? 'Remove the key at the playhead' : 'Add a key at the playhead: the setting can then change over the item (set another value at another moment)'}
           className={`ml-auto text-sm leading-none disabled:opacity-30 ${on ? 'text-fg' : 'text-faint hover:text-fg'}`}>{on ? '◆' : '◇'}</button>
+        {keys && keys.length > 1 && (
+          <button type="button" aria-pressed={keys.some((k) => k.ease)} onClick={() => change((x) => smoothKeys(x, prop, !keys.some((k) => k.ease)))}
+            title="Smooth: each change starts and ends gently instead of at one steady speed"
+            className={`rounded-full border px-2 text-[11px] leading-5 ${keys.some((k) => k.ease) ? 'border-fg text-fg' : 'border-line text-faint hover:text-fg'}`}>Smooth</button>
+        )}
       </span>
       <input aria-label={label} type="range" min={min} max={max} step={step} value={value} disabled={!!keys?.length && !over}
         onChange={(e) => change((x) => setKeyed(x, prop, local, +e.target.value, (v) => set(x, v)), `${prop}@${keys?.length ? local.toFixed(2) : ''}`)} className="w-full" />
@@ -1377,7 +1492,88 @@ function Keyed({ it, prop, label, local, min, max, step, plain, show, set, chang
   )
 }
 
+// Ready-made text looks, and your own saved ones (kept in settings). Putting one on a word-by-word caption puts it on
+// every caption on that track.
+const TEXT_PRESETS: { name: string; look: TextStyle['look'] }[] = [
+  { name: 'Clean', look: { style: 'caption' } },
+  { name: 'Punchy', look: { style: 'caption', font: 'impact', size: 1.2, outline: 1.4, hlColor: '#FFE14D', hlStyle: 'big' } },
+  { name: 'Highlight box', look: { style: 'caption', font: 'rounded', outline: 0, shadow: true, hlColor: '#7c3aed', hlStyle: 'box' } },
+  { name: 'Native', look: { style: 'box', color: '#ffffff' } },
+  { name: 'Cinematic', look: { style: 'title', font: 'serif', outline: 0, shadow: true, enter: 'fade', exit: 'fade' } },
+  { name: 'Typewriter', look: { style: 'title', font: 'mono', outline: 0, shadow: true, enter: 'type', exit: 'fade' } },
+  { name: 'Neon', look: { style: 'caption', font: 'rounded', color: '#22d3ee', outline: 0.6, shadow: true } },
+]
+function TextStyles({ it, changeAll }: { it: Item; changeAll: (fn: (p: EditProject) => void) => void }) {
+  const [mine, setMine] = useState<TextStyle[]>([])
+  const [naming, setNaming] = useState<string>()
+  useEffect(() => void api.listTextStyles().then(setMine, () => {}), [])
+  const lookOf = (x: Item) => Object.fromEntries(TEXT_LOOK.filter((k) => x[k] !== undefined).map((k) => [k, structuredClone(x[k])])) as TextStyle['look']
+  const putOn = (look: TextStyle['look']) => changeAll((q) => q.items.filter((x) => x.id === it.id || (it.words && x.words && x.track === it.track)).forEach((x) => {
+    for (const k of TEXT_LOOK) delete x[k]
+    Object.assign(x, structuredClone(look))
+  }))
+  const keep = (next: TextStyle[]) => void api.saveTextStyles(next).then(() => setMine(next), () => {})
+  const save = () => {
+    const name = naming?.trim()
+    if (name) keep([{ id: crypto.randomUUID(), name, look: lookOf(it) }, ...mine.filter((m) => m.name.toLowerCase() !== name.toLowerCase())])
+    setNaming(undefined)
+  }
+  // Each shown on a dark frame, with its second word lit.
+  const tile = (name: string, look: TextStyle['look'], del?: () => void) => (
+    <div key={name} className="group relative">
+      <button type="button" title={`Use “${name}”`} onClick={() => putOn(look)} className="flex w-full flex-col gap-1 text-left text-xs text-muted hover:text-fg">
+        <img alt="" className="aspect-video w-full rounded-md bg-neutral-700 object-cover" src={textImage({ id: 'x', track: '', start: 0, label: '', duration: 3, ...look, text: 'Your words here', position: 'middle', size: (look.size ?? 1) * 1.6 } as Item, '16:9', undefined, 1)} />
+        <span className="truncate">{name}</span>
+      </button>
+      {del && <button type="button" aria-label={`Delete ${name}`} onClick={del} className="absolute top-1 right-1 rounded-full bg-black/60 px-1.5 text-[11px] text-white opacity-0 group-hover:opacity-100">×</button>}
+    </div>
+  )
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="w-full text-xs text-muted">Text styles{it.words ? ' (put on every caption on this track)' : ''}</span>
+      <div className="grid max-h-56 grid-cols-3 gap-2 overflow-y-auto">
+        {mine.map((m) => tile(m.name, m.look, () => keep(mine.filter((x) => x.id !== m.id))))}
+        {TEXT_PRESETS.map((x) => tile(x.name, x.look))}
+      </div>
+      {naming === undefined
+        ? <button type="button" className={`${chip(false)} self-start`} onClick={() => setNaming('')}>Save this look as a style</button>
+        : <form className="flex gap-1.5" onSubmit={(e) => (e.preventDefault(), save())}>
+            <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} onBlur={() => !naming.trim() && setNaming(undefined)} placeholder="Name it" className="h-8 min-w-0 flex-1 rounded-md border border-line bg-bg px-2 text-[13px]" />
+            <button type="submit" className={chip(true)}>Save</button>
+          </form>}
+    </div>
+  )
+}
+
+const STICKERS = ['🔥', '😂', '❤️', '👍', '👀', '💯', '✨', '🎉', '😱', '🤯', '👇', '👉', '✅', '❌', '⭐', '💰', '📍', '🚀', '😍', '🙏', '🤔', '😎', '💪', '⚡']
+
 const FONTS: [NonNullable<Item['font']>, string][] = [['sans', 'Sans'], ['rounded', 'Rounded'], ['serif', 'Serif'], ['mono', 'Mono'], ['impact', 'Impact']]
+// Every font installed on the Mac, each name written in its own font, with a search. The one in use shows as a chip.
+function MacFonts({ font, onPick }: { font?: string; onPick: (f: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [all, setAll] = useState<string[]>([])
+  const [find, setFind] = useState('')
+  useEffect(() => void (open && !all.length && api.fonts().then(setAll)), [open, all.length])
+  const mine = font && !FONTS.some(([f]) => f === font) ? font : null
+  const shown = all.filter((f) => f.toLowerCase().includes(find.trim().toLowerCase()))
+  return <>
+    {mine && <button type="button" className={chip(true)} style={{ fontFamily: `"${mine}"` }} onClick={() => setOpen(true)}>{mine}</button>}
+    <button type="button" className={chip(open)} onClick={() => setOpen((o) => !o)}>{open ? 'Close' : 'More fonts…'}</button>
+    {open && (
+      <div className="flex w-full flex-col gap-1 rounded-lg border border-line p-1.5">
+        <input aria-label="Find a font" autoFocus value={find} onChange={(e) => setFind(e.target.value)} placeholder={all.length ? `Find among ${all.length} fonts on your Mac` : 'Loading your fonts…'}
+          className="h-8 rounded-md border border-line bg-bg px-2 text-[13px] focus:border-fg" />
+        <div className="flex max-h-56 flex-col overflow-y-auto">
+          {shown.map((f) => (
+            <button key={f} type="button" aria-pressed={font === f} onClick={() => onPick(f)} title={f}
+              className={`truncate rounded-md px-2 py-1 text-left text-[15px] ${font === f ? 'bg-raised text-fg' : 'text-muted hover:bg-raised hover:text-fg'}`} style={{ fontFamily: `"${f}", -apple-system` }}>{f}</button>
+          ))}
+          {all.length > 0 && !shown.length && <p className="px-2 py-3 text-xs text-faint">No font with that name.</p>}
+        </div>
+      </div>
+    )}
+  </>
+}
 // Speed ramps: the clip cut in five equal parts of its footage, each at these times its speed.
 // What ⌘C copied, with its tracks: kept outside any one edit, so it pastes into another.
 let clipboard: { items: Item[]; tracks: Track[] } = { items: [], tracks: [] }
@@ -1390,17 +1586,20 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
   it: Item; p: EditProject; time: number; onExtract: () => void; say: (message: string) => void
   change: (fn: (it: Item) => void, key?: string) => void; changeAll: (fn: (p: EditProject) => void) => void
 }) {
+  const [finding, setFinding] = useState(false)
   const row = 'flex flex-wrap items-center gap-1.5'
   const label = 'w-full text-xs text-muted'
   const track = p.tracks.find((t) => t.id === it.track)
   const overlay = track?.kind === 'video' && it.track !== MAIN
   const owner = it.link ? p.items.find((c) => c.id === it.link) : undefined
+  const own = tiedSound(p, it)
+  const disconnect = (id: string) => changeAll((q) => { const s = q.items.find((y) => y.id === id); if (s) (delete s.link, delete s.tied) })
   const num = (v: number) => +v.toFixed(2)
   const local = time - it.start
   const pct = (v: number) => `${Math.round(v * 100)}%`
   const keyed = { it, local, change }
   const tabs = it.text !== undefined ? ['Look', 'Layout', 'Timing'] : it.media === 'audio' ? ['Sound', 'Timing']
-    : ['Frame', ...(it.track === MAIN ? ['Motion'] : []), 'Timing', ...(it.media === 'video' ? ['Sound'] : []), 'Colour']
+    : ['Frame', ...(it.track === MAIN ? ['Motion', 'Effects'] : []), 'Timing', ...(it.media === 'video' ? ['Sound'] : []), 'Colour']
   const [picked, setPicked] = useState('Frame')
   const tab = tabs.includes(picked) ? picked : tabs[0]
   const bar = (
@@ -1411,6 +1610,28 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
       ))}
     </div>
   )
+  // How an overlay or a text comes in and goes out.
+  const anims = (
+    <>
+      {(['enter', 'exit'] as const).map((side) => (
+        <div key={side} className={row}><span className={label}>{side === 'enter' ? 'Comes in' : 'Goes out'}</span>
+          <div className="grid w-full grid-cols-4 gap-1">
+          {([[undefined, 'At once'], ['fade', 'Fade'], ['pop', 'Pop'], ['slide-up', 'Slide up'], ['slide-down', 'Slide down'], ['slide-left', 'Slide left'], ['slide-right', 'Slide right'],
+            ...(side === 'enter' && it.text !== undefined && !it.words ? [['type', 'Typewriter']] as const : [])] as const).map(([a, l]) => (
+            <Demo key={l} kind={side === 'enter' ? 'in' : 'out'} name={a} label={l} on={it[side] === a} title={a === 'type' ? 'Writes it letter by letter' : undefined} onClick={() => change((x) => void (a ? (x[side] = a) : delete x[side]))} />
+          ))}
+          </div>
+        </div>
+      ))}
+      <div className={row}><span className={label}>While it’s on screen</span>
+        <div className="grid w-full grid-cols-4 gap-1">
+        {([[undefined, 'Still'], ['bounce', 'Bounce'], ['pulse', 'Pulse']] as const).map(([a, l]) => (
+          <Demo key={l} kind="loop" name={a} label={l} on={it.loop === a} onClick={() => change((x) => void (a ? (x.loop = a) : delete x.loop))} />
+        ))}
+        </div>
+      </div>
+    </>
+  )
   const fades = (
     <>
       <div className={row}><span className={label}>Fade in</span>
@@ -1419,11 +1640,50 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
       <div className={row}><span className={label}>Fade out</span>
         {[0, 0.5, 1, 2].map((f) => <button key={f} type="button" className={chip((it.fadeOut ?? 0) === f)} onClick={() => change((x) => void (x.fadeOut = f))}>{f ? `${f} s` : 'None'}</button>)}
       </div>
+      <div className={row}><span className={label}>Clean up voice (takes out wind, traffic and hum) · heard in the export</span>
+        {([[undefined, 'Off'], ['light', 'Light'], ['strong', 'Strong']] as const).map(([c, l]) => <button key={l} type="button" className={chip(it.clean === c)} onClick={() => change((x) => void (c ? (x.clean = c) : delete x.clean))}>{l}</button>)}
+      </div>
+      {it.media === 'audio' && !it.tied && (
+        <div className={row}><span className={label}>Beats (for cutting on the music)</span>
+          <button type="button" disabled={finding} className={`${chip(false)} inline-flex items-center gap-1.5 disabled:opacity-50`} onClick={() => void markBeats()} title="Puts a marker on each beat; cuts snap to markers">
+            {finding && <LoaderCircle size={13} className="animate-spin" />} Mark the beats
+          </button>
+        </div>
+      )}
+      <div className={row}><span className={label}>Voice effect · heard in the export</span>
+        {([[undefined, 'None'], ['deep', 'Deeper'], ['high', 'Higher'], ['echo', 'Echo'], ['radio', 'Phone'], ['robot', 'Robot']] as const).map(([v, l]) => <button key={l} type="button" className={chip(it.voice === v)} onClick={() => change((x) => void (v ? (x.voice = v) : delete x.voice))}>{l}</button>)}
+      </div>
       <div className={row}><span className={label}>Left / right {(it.balance ?? 0) === 0 ? 'centre' : (it.balance ?? 0) < 0 ? `${pct(-(it.balance ?? 0))} left` : `${pct(it.balance ?? 0)} right`} · heard in the export</span>
         <input aria-label="Left or right" type="range" min={-1} max={1} step={0.05} value={it.balance ?? 0} onChange={(e) => change((x) => void (+e.target.value ? (x.balance = +e.target.value) : delete x.balance), 'balance')} className="w-full" />
       </div>
     </>
   )
+  // Pauses cut out of a video-track clip, found in its sound's waveform: natural leaves a breath, tight cuts close.
+  // A song's beats as markers on the ruler (cuts snap to them, ↑ ↓ stop at them), only those inside the video.
+  const markBeats = async () => {
+    if (it.media !== 'audio' || !it.ref) return
+    setFinding(true)
+    const peaks = await api.waveform(it.ref).catch(() => null)
+    setFinding(false)
+    const beats = peaks ? beatsIn(peaks, it.in, it.out) : []
+    if (!beats.length) return say('No beats found in this sound.')
+    const end = videoEnd(p)
+    changeAll((q) => {
+      const at = beats.map((t) => +(it.start + (it.reverse ? it.out - t : t - it.in) / (it.speed ?? 1)).toFixed(3)).filter((t) => t <= end)
+      q.markers = [...(q.markers ?? []), ...at.filter((t) => !(q.markers ?? []).some((m) => Math.abs(m - t) < 0.02))].sort((a, b) => a - b)
+    })
+  }
+  const cutPauses = async (how: keyof typeof PAUSES) => {
+    if (it.media !== 'video' || !it.ref) return
+    if (it.reverse) return say('Pauses can’t be cut from a clip that plays backwards.')
+    setFinding(true)
+    const peaks = await api.waveform(it.ref).catch(() => null)
+    setFinding(false)
+    if (!peaks) return say('This clip has no sound to find pauses in.')
+    const pauses = pausesIn(peaks, it.in, it.out, PAUSES[how])
+    if (!pauses.length) return say('No pauses found in this clip.')
+    changeAll((q) => void removePauses(q, it.id, pauses, () => crypto.randomUUID()))
+  }
   // A speed ramp: the clip cut in five parts of equal footage, each at its own speed.
   const ramp = (speeds: number[]) => {
     if (it.media !== 'video' || (it.out - it.in) / speeds.length / it.speed < 0.2) return say('This clip is too short for a speed ramp.')
@@ -1456,9 +1716,9 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
         <p className="text-xs text-faint tabular-nums">{track?.name} · starts {fmt(it.start)} · runs {itemLength(it).toFixed(2)} s</p>
         {owner && (
           <p className="mt-1 flex items-center gap-1.5 text-xs text-muted">
-            <span className="min-w-0 truncate">Moves with “{clipName(owner.label)}”</span>
+            <span className="min-w-0 truncate">{it.tied ? 'Connected to' : 'Moves with'} “{clipName(owner.label)}”</span>
             <button type="button" className="shrink-0 underline underline-offset-2" title="Let it move on its own: it stays where it is when the clip moves, and isn't cut with it"
-              onClick={() => change((x) => void delete x.link)}>Unlink</button>
+              onClick={() => disconnect(it.id)}>{it.tied ? 'Disconnect' : 'Unlink'}</button>
           </p>
         )}
         {it.keys && <p className="mt-1 text-xs text-faint">◆ marks keys: a setting with keys changes over the item. The sliders set it at the playhead.</p>}
@@ -1471,11 +1731,13 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
           {it.words && <p className="text-xs text-faint">A word-by-word caption: the word being said lights up. Keep the same number of words to keep their timing. Moving one caption on the preview moves them all.</p>}
           {bar}
           <Group on={tab} title="Look">
+          <TextStyles it={it} changeAll={changeAll} />
           <div className={row}><span className={label}>Style</span>
             {([['caption', 'Outline'], ['title', 'Title'], ['box', 'Box']] as const).map(([s, l]) => <button key={s} type="button" className={chip((it.style ?? 'caption') === s)} onClick={() => change((x) => void (x.style = s))}>{l}</button>)}
           </div>
           <div className={row}><span className={label}>Font</span>
             {FONTS.map(([f, l]) => <button key={f} type="button" className={chip((it.font ?? 'sans') === f)} onClick={() => change((x) => void (f === 'sans' ? delete x.font : (x.font = f)))}>{l}</button>)}
+            <MacFonts font={it.font} onPick={(f) => change((x) => void (x.font = f))} />
           </div>
           <div className={row}><span className={label}>{it.style === 'box' ? 'Box colour (the text turns black or white to match)' : 'Colour'}</span>
             {TEXT_COLOURS.map((c) => (
@@ -1488,6 +1750,13 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
               {TEXT_COLOURS.map((c) => (
                 <button key={c} type="button" aria-label={`Lit word ${c}`} aria-pressed={(it.hlColor ?? '#FFE14D') === c} onClick={() => change((x) => void (x.hlColor = c))}
                   style={{ background: c }} className={`size-7 rounded-full border ${(it.hlColor ?? '#FFE14D') === c ? 'border-fg ring-2 ring-fg ring-offset-1 ring-offset-bg' : 'border-line'}`} />
+              ))}
+            </div>
+          )}
+          {it.words && (
+            <div className={row}><span className={label}>How the word being said stands out</span>
+              {([[undefined, 'Colour'], ['box', 'Box behind it'], ['big', 'Bigger']] as const).map(([h, l]) => (
+                <button key={l} type="button" className={chip(it.hlStyle === h)} onClick={() => change((x) => void (h ? (x.hlStyle = h) : delete x.hlStyle))}>{l}</button>
               ))}
             </div>
           )}
@@ -1524,9 +1793,7 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
           </div>
           </Group>
           <Group on={tab} title="Timing">
-          <div className={row}><span className={label}>Comes in</span>
-            {([[undefined, 'At once'], ['fade', 'Fades'], ['slide', 'Slides up']] as const).map(([a, l]) => <button key={l} type="button" className={chip(it.anim === a)} onClick={() => change((x) => void (a ? (x.anim = a) : delete x.anim))}>{l}</button>)}
-          </div>
+          {anims}
       {(it.media === 'image' || it.text !== undefined) && (
         <label className={row}><span className={label}>Length (seconds)</span>
           <NumberBox label="Length" value={it.duration ?? 3} min={0.2} max={600} step={0.1} className="w-24" onChange={(v) => change((x) => void (x.duration = v), 'length')} />
@@ -1548,7 +1815,13 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
               onClick={() => change((x) => {
                 toggleKey(x, 'x', local, valueAt(it.keys?.x, local, it.x ?? 0.5))
                 toggleKey(x, 'y', local, valueAt(it.keys?.y, local, it.y ?? 0.5))
-              })} className={`ml-auto text-sm leading-none disabled:opacity-30 ${keyAt(it.keys?.x, local) ? 'text-fg' : 'text-faint hover:text-fg'}`}>{keyAt(it.keys?.x, local) ? '◆' : '◇'}</button></span>
+              })} className={`ml-auto text-sm leading-none disabled:opacity-30 ${keyAt(it.keys?.x, local) ? 'text-fg' : 'text-faint hover:text-fg'}`}>{keyAt(it.keys?.x, local) ? '◆' : '◇'}</button>
+            {(it.keys?.x?.length ?? 0) > 1 && (() => {
+              const smooth = !!it.keys?.x?.some((k) => k.ease)
+              return <button type="button" aria-pressed={smooth} onClick={() => change((x) => (smoothKeys(x, 'x', !smooth), smoothKeys(x, 'y', !smooth)))}
+                title="Smooth: each move starts and ends gently instead of at one steady speed"
+                className={`ml-1.5 rounded-full border px-2 text-[11px] leading-5 ${smooth ? 'border-fg text-fg' : 'border-line text-faint hover:text-fg'}`}>Smooth</button>
+            })()}</span>
             {([['Top left', 0.28, 0.22], ['Top right', 0.72, 0.22], ['Centre', 0.5, 0.5], ['Bottom left', 0.28, 0.66], ['Bottom right', 0.72, 0.66]] as const).map(([l, px, py]) => (
               <button key={l} type="button" className={chip(it.x === px && it.y === py)} onClick={() => change((x) => {
                 setKeyed(x, 'x', local, px, (v) => void (x.x = v))
@@ -1558,6 +1831,21 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
           </div>
           <Keyed {...keyed} prop="rotate" label="Turn" min={-180} max={180} step={1} plain={it.rotate ?? 0} show={(v) => `${Math.round(v)}°`} set={(x, v) => void (x.rotate = v)} />
           <Keyed {...keyed} prop="opacity" label="Opacity" min={0.05} max={1} step={0.05} plain={it.opacity ?? 1} show={pct} set={(x, v) => void (x.opacity = v)} />
+          <div className={row}><span className={label}>Green screen (takes a colour out)</span>
+            {([[undefined, 'Off'], ['#00ff00', 'Green'], ['#0000ff', 'Blue']] as const).map(([c, l]) => (
+              <button key={l} type="button" className={chip(it.chroma?.color === c)} onClick={() => change((x) => void (c ? (x.chroma = { color: c, similarity: x.chroma?.similarity ?? 0.12 }) : delete x.chroma))}>{l}</button>
+            ))}
+            {it.chroma && <label className="flex w-full items-center gap-2 text-xs text-muted">How much
+              <input aria-label="Green screen amount" type="range" min={0.02} max={0.4} step={0.01} value={it.chroma.similarity} onChange={(e) => change((x) => void (x.chroma && (x.chroma = { ...x.chroma, similarity: +e.target.value })), 'chroma')} className="min-w-0 flex-1" />
+            </label>}
+          </div>
+          <div className={row}><span className={label}>Blend with what’s under it</span>
+            {([[undefined, 'Normal'], ['screen', 'Screen'], ['multiply', 'Multiply'], ['overlay', 'Overlay']] as const).map(([b, l]) => (
+              <button key={l} type="button" className={chip(it.blend === b)} title={b === 'screen' ? 'Black disappears: for light leaks, sparks, smoke on black' : b === 'multiply' ? 'White disappears: for paper, drawings on white' : undefined}
+                onClick={() => change((x) => void (b ? (x.blend = b) : delete x.blend))}>{l}</button>
+            ))}
+          </div>
+          {anims}
           <div className={row}><span className={label}>Crop the edges (% of the picture)</span>
             {(['l', 't', 'r', 'b'] as const).map((k) => (
               <span key={k} className="inline-flex items-center gap-1 text-xs text-muted">{{ l: 'Left', t: 'Top', r: 'Right', b: 'Bottom' }[k]}
@@ -1611,18 +1899,44 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
             ))}
           </div>
           <div className={row}><span className={label}>Into this clip</span>
-            {([[undefined, 'Cut'], ['fade', 'Crossfade'], ['black', 'Dip to black'], ['flash', 'Flash'], ['zoom', 'Zoom in']] as const).map(([m, l]) => (
-              <button key={l} type="button" className={chip(it.transition?.type === m)} title={m === 'fade' ? 'The clip before fades into this one: they overlap, so the video gets shorter by its length' : undefined}
-                onClick={() => change((x) => void (m ? (x.transition = { type: m, seconds: x.transition?.type === m ? x.transition.seconds : TRANSITION_SECONDS[m] }) : delete x.transition))}>{l}</button>
+            <div className="grid w-full grid-cols-4 gap-1">
+            {([[undefined, 'Cut'], ['fade', 'Crossfade'], ['black', 'Dip to black'], ['flash', 'Flash'], ['zoom', 'Zoom in'], ['wipe', 'Wipe'], ['slide', 'Slide'], ['circle', 'Circle']] as const).map(([m, l]) => (
+              <Demo key={l} kind="cut" name={m} label={l} on={it.transition?.type === m} title={m && overlaps({ type: m }) ? `${l}: the two clips overlap for its length, so the video gets that much shorter` : l}
+                onClick={() => change((x) => void (m ? (x.transition = { type: m, seconds: x.transition?.type === m ? x.transition.seconds : TRANSITION_SECONDS[m] }) : delete x.transition))} />
             ))}
+            </div>
             {it.transition && (
               <span className="flex w-full items-center gap-2 text-xs text-muted">Length
-                <input aria-label="Transition length" type="range" min={0.1} max={it.transition.type === 'fade' ? 2 : 1} step={0.05} value={it.transition.seconds}
+                <input aria-label="Transition length" type="range" min={0.1} max={overlaps(it.transition) ? 2 : 1} step={0.05} value={it.transition.seconds}
                   onChange={(e) => change((x) => void (x.transition && (x.transition = { ...x.transition, seconds: +e.target.value })), 'transition')} className="min-w-0 flex-1" />
                 <span className="w-10 text-right tabular-nums">{it.transition.seconds.toFixed(2)} s</span>
               </span>
             )}
           </div>
+        </Group>
+      )}
+      {it.track === MAIN && (it.media === 'video' || it.media === 'image') && (
+        <Group on={tab} title="Effects">
+          <div className={row}><span className={label}>Effects on this clip (pick any)</span>
+            <div className="grid w-full grid-cols-4 gap-1">
+            {([['bw', 'Black & white'], ['sepia', 'Sepia'], ['invert', 'Invert'], ['blur', 'Blur'], ['vignette', 'Vignette'], ['grain', 'Film grain'], ['shake', 'Shake'], ['stabilize', 'Stabilise']] as const).map(([f, l]) => (
+              <Demo key={f} kind="fx" name={f} label={l} on={!!it.fx?.includes(f)} title={f === 'stabilize' ? 'Smooths out a shaky camera, zoomed in a little to hide the edges. Seen in the export only' : l} onClick={() => change((x) => {
+                const fx = x.fx?.includes(f) ? x.fx.filter((y) => y !== f) : [...(x.fx ?? []), f]
+                if (fx.length) x.fx = fx
+                else delete x.fx
+              })} />
+            ))}
+            </div>
+          </div>
+          <div className={row}><span className={label}>Blur a part (censor){it.censor ? ': drag the dot on the preview to move it' : ''}</span>
+            <button type="button" className={chip(!it.censor)} onClick={() => change((x) => void delete x.censor)}>Off</button>
+            <button type="button" className={chip(!!it.censor)} onClick={() => change((x) => void (x.censor ??= { x: 0.5, y: 0.4, w: 0.3, h: 0.2 }))}>On</button>
+          </div>
+          {it.censor && (['w', 'h'] as const).map((k) => (
+            <div key={k} className={row}><span className={label}>{k === 'w' ? 'Width' : 'Height'} {pct(it.censor![k])}</span>
+              <input aria-label={`Censor ${k}`} type="range" min={0.05} max={1} step={0.01} value={it.censor![k]} onChange={(e) => change((x) => void (x.censor && (x.censor = { ...x.censor, [k]: +e.target.value })), `censor-${k}`)} className="w-full" />
+            </div>
+          ))}
         </Group>
       )}
       {it.media === 'image' && (
@@ -1637,6 +1951,13 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
             {[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => <button key={s} type="button" className={chip((it.speed ?? 1) === s)} onClick={() => change((x) => void (x.speed = s))}>{s}×</button>)}
             <Exact label="Speed" value={it.speed ?? 1} min={0.1} max={4} step={0.05} unit="×" onChange={(v) => change((x) => void (x.speed = v), 'speed')} />
           </div>
+          {it.track === MAIN && (
+            <div className={row}><span className={label}>Remove pauses (cuts out the silent gaps; Undo brings them back)</span>
+              <button type="button" disabled={finding} className={chip(false)} title="Leaves a short breath around each sentence" onClick={() => void cutPauses('natural')}>Natural</button>
+              <button type="button" disabled={finding} className={chip(false)} title="Cuts close to the words, for fast-paced reels" onClick={() => void cutPauses('tight')}>Tight</button>
+              {finding && <LoaderCircle size={14} className="animate-spin text-muted" />}
+            </div>
+          )}
           {it.track === MAIN && (
             <div className={row}><span className={label}>Speed ramp (cuts the clip in five, each at its own speed)</span>
               {RAMPS.map(([l, speeds]) => <button key={l} type="button" className={chip(false)} onClick={() => ramp(speeds)}>{l}</button>)}
@@ -1654,9 +1975,18 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
           </Group>
           <Group on={tab} title="Sound">
           <div className={row}><span className={label}>Clip sound</span>
-            <button type="button" className={chip(!!it.sound)} onClick={() => change((x) => void (x.sound = !x.sound))}>{it.sound ? 'On' : 'Off'}</button>
-            {it.ref && <button type="button" title="Put the clip's sound on its own audio track (the clip goes silent), to move, trim or fade it apart from the picture"
-              className={chip(false)} onClick={onExtract}>Extract sound</button>}
+            {own ? (
+              <>
+                <span className="text-xs text-muted">On {p.tracks.find((t) => t.id === own.track)?.name}, connected: it moves and is cut with this clip.</span>
+                <button type="button" className={chip(false)} title="Let the sound and the clip move and be cut apart" onClick={() => disconnect(own.id)}>Disconnect sound</button>
+              </>
+            ) : (
+              <>
+                <button type="button" className={chip(!!it.sound)} onClick={() => change((x) => void (x.sound = !x.sound))}>{it.sound ? 'On' : 'Off'}</button>
+                {it.ref && <button type="button" title="Put the clip's sound on its own audio track, connected to the clip until you disconnect it"
+                  className={chip(false)} onClick={onExtract}>Extract sound</button>}
+              </>
+            )}
           </div>
           {it.sound && (
             <>
@@ -1744,11 +2074,13 @@ function Inspector({ it, p, time, change, changeAll, onExtract, say, grade }: {
             {fades}
           </Group>
           <Group on={tab} title="Timing">
+          {owner && it.tied ? <p className="text-xs text-muted">It follows its clip's trim and speed. Disconnect it above to change them on their own.</p> : <>
           <div className={row}><span className={label}>Speed (keeps the pitch)</span>
             {[0.75, 1, 1.25, 1.5, 2].map((s) => <button key={s} type="button" className={chip((it.speed ?? 1) === s)} onClick={() => change((x) => void (s === 1 ? delete x.speed : (x.speed = s)))}>{s}×</button>)}
             <Exact label="Speed" value={it.speed ?? 1} min={0.5} max={4} step={0.05} unit="×" onChange={(v) => change((x) => void (x.speed = v), 'speed')} />
           </div>
           <p className="text-xs text-faint tabular-nums">Using {num(it.in ?? 0)}–{num(it.out ?? 0)} s. Drag to move it, drag its edges to trim.</p>
+          </>}
           </Group>
         </>
       )}
@@ -1802,6 +2134,7 @@ function Exact({ label, value, min, max, step, unit, onChange }: { label: string
 function Tips() {
   const keys: [string, string][] = [['Space', 'Play / pause'], ['J K L', 'Play backwards, pause, play (again for 2×, 4×)'],
     ['← →', 'One frame back / forward (⇧ one second)'], ['↑ ↓', 'Previous / next cut'], ['Home End', 'To the start / end'],
+    ['⌥ drag a clip', 'Slip: another part of the footage, same place and length'], ['⌥ drag a cut', 'Roll: move the cut between two clips, the rest stays put'],
     ['S or ⌘B', 'Split at the playhead'], ['F', 'Freeze the frame at the playhead for a second'], ['⌫', 'Delete the selected items'],
     ['⇧ or ⌘ click', 'Select more than one'], ['⌘A', 'Select everything'], ['⌘C ⌘X ⌘V', 'Copy, cut, paste at the playhead (into another edit too)'], ['⌘D', 'Duplicate'], ['⌥⌘C ⌥⌘V', 'Copy a clip’s grade, paste it on the picked clips'],
     ['⌥← ⌥→', 'Nudge the selected text, sound or overlay a frame (⇧ a second)'], ['I O', 'Mark the part to export (⌥X clears)'], ['M', 'Add or remove a marker at the playhead (↑ ↓ stop at markers and notes too)'], ['N', 'Add a sticky note at the playhead, or open the one there'],

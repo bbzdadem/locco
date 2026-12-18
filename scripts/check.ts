@@ -5,7 +5,7 @@ import { generators, isEleven, MEDIA_MODELS } from '../src/shared/models'
 import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
 import { cubeText, curveFn, fromClaude, gradeKey, gradePixel, graded, isConversion, levels, lookOf, lutLabel, lutOf, matchedLook, matchTone, measure, parseCube, sampleCube, toClaude, toneOf, wheelRgb } from '../src/shared/grade'
-import { atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, nameDate, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade } from '../src/shared/timeline'
+import { animAt, beatsIn, overlaps, PEAKS, roll, slip, loopAt, typeTimes, typedAt, smoothKeys, PAUSES, pausesIn, removePauses, atempo, audible, batchesOf, chapters, duration, EDIT_VERSION, keyAt, onFrames, overlap, peaksOf, setKeyed, settingsOf, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, nameDate, removeItems, snap, splitAt, splitClip, toFrame, toSrt, transcriptParts, upgrade, within } from '../src/shared/timeline'
 import { oneAtATime } from '../src/shared/queue'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
 
@@ -113,6 +113,28 @@ assert.deepEqual(cutB.items.filter((it) => it.track === 'au').map((it) => [it.st
 const noB = structuredClone(linked)
 removeItems(noB, ['B'])
 assert.deepEqual(noB.items.map((it) => [it.id, it.start, it.link]), [['A', 0, undefined], ['v', 2, undefined], ['f', 2, undefined]])
+// A clip's own extracted sound stays in step with it, whatever is done to the clip, until it's disconnected.
+{
+  const own = { id: 's', track: 'au', start: 2, label: 's', media: 'audio' as const, ref: vref, in: 0, out: 3, link: 'B', tied: true }
+  const q = layout({ ...structuredClone(linked), items: [clipA, clipB, own, free] })
+  const step = (x: typeof q) => layout(x).items.filter((it) => it.tied).map((it) => { const c = layout(x).items.find((y) => y.id === it.link)!; return it.start === c.start && it.in === c.in && it.out === c.out && itemLength(it) === itemLength(c) })
+  assert.deepEqual(step({ ...q, items: [q.items[1], q.items[0], ...q.items.slice(2)] }), [true])
+  assert.deepEqual(step({ ...q, items: q.items.map((it) => (it.id === 'B' ? { ...it, in: 1, speed: 2 } as typeof it : it)) }), [true])
+  let k = 0
+  const two = structuredClone(q)
+  splitClip(two, 'B', 3.5, () => `k${k++}`)
+  assert.deepEqual(step(two), [true, true])
+  assert.deepEqual(layout(two).items.filter((it) => it.tied).map((it) => [it.start, it.in, it.out]), [[2, 0, 1.5], [3.5, 1.5, 3]])
+  const over = layout({ ...structuredClone(q), items: structuredClone(q.items).map((it) => (it.id === 'B' ? { ...it, track: 'ov', start: 7 } : it)) })
+  splitClip(over, 'B', 8, () => `k${k++}`)
+  assert.deepEqual(step(over), [true, true])
+  const gone = structuredClone(q)
+  removeItems(gone, ['B'])
+  assert.ok(gone.items.some((it) => it.id === 's' && !it.tied && !it.link))
+  // A quiet voice fills the waveform; near silence stays flat.
+  const wave = (a: number) => peaksOf(Int16Array.from({ length: 8000 }, (_, i) => Math.round(a * Math.sin(i))), 8000)
+  assert.ok(wave(800).length === 200 && Math.max(...wave(800)) === 255 && Math.max(...wave(20)) < 40)
+}
 // A sound has no held frame: splitting one never gives it one.
 const [s1, s2] = splitAt(line, 3, 's')!
 assert.ok(!('hold' in s1) && !('hold' in s2))
@@ -176,7 +198,85 @@ assert.deepEqual([audible(solo, 'au'), audible(solo, 'au2'), audible({ ...solo, 
 // Upgrading from 1: a transition gets its length, an export becomes a record.
 const v1 = upgrade({ ...linked, version: 1, exports: ['a.mp4'], createdAt: 5, items: [{ ...clipA, transition: 'zoom' }] })
 assert.deepEqual([v1.version, v1.items[0].transition, v1.exports], [EDIT_VERSION, { type: 'zoom', seconds: 0.3 }, [{ file: 'a.mp4', at: 5 }]])
+// Upgrading from 2: a text's anim becomes how it comes in (fade, or slide up) and goes out (a fade).
+const v2 = upgrade({ ...linked, version: 2, items: [{ id: 't', track: 'tx', start: 0, label: '', text: 'hi', duration: 2, anim: 'slide' }] })
+assert.deepEqual([v2.items[0].enter, v2.items[0].exit, 'anim' in v2.items[0]], ['slide-up', 'fade', false])
+// Animations: a slide up starts below its place, faded out, and is in place by 0.3 s; it leaves upwards. Pop starts at
+// 60% and overshoots before settling; nothing moves without one. A short item's animation takes at most half of it.
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+const up = (t: number) => animAt('slide-up', 'slide-up', t, 2)
+assert.ok(up(0).y > 0 && up(0).opacity === 0 && near(up(0.3).y, 0) && up(1).opacity === 1 && up(2).y < 0 && up(2).opacity === 0)
+assert.ok(near(animAt('pop', undefined, 0, 2).scale, 0.6) && animAt('pop', undefined, 0.2, 2).scale > 1 && near(animAt('pop', undefined, 0.3, 2).scale, 1))
+assert.deepEqual(animAt(undefined, undefined, 0, 2), { opacity: 1, x: 0, y: 0, scale: 1 })
+assert.equal(animAt('fade', undefined, 0.1, 0.4).opacity, 0.5)
+// Pauses: a 10 s sound, loud except 2-3 s (a pause) and 5-5.2 s (a breath, too short to cut). Natural keeps 0.15 s each side.
+const wave = new Uint8Array(10 * 200).fill(200)
+wave.fill(3, 400, 600)
+wave.fill(3, 1000, 1040)
+assert.deepEqual(pausesIn(wave, 0, 10), [[2.15, 2.85]])
+assert.deepEqual(pausesIn(wave, 0, 10, PAUSES.tight), [[2.06, 2.94]])
+assert.deepEqual(pausesIn(wave, 2.5, 10), [], 'a pause cut short by the clip\'s start is too short to remove')
+// Cut from a clip on the main track (in 1 s, at 2× from 4 s on the timeline): the pause goes with its connected sound, the
+// clip closes up and what comes after moves up by the pause's length on the timeline.
+const talk = layout({ ...linked, items: [{ ...clipA, out: 1 }, { ...clipB, id: 'T', in: 1, out: 9, speed: 2 }, { id: 'ts', track: 'au', start: 0, label: '', media: 'audio' as const, ref: vref, in: 1, out: 9, tied: true, link: 'T' }, { ...clipB, id: 'after', out: 1 }] })
+let made = 0
+const saved = removePauses(talk, 'T', [[2.15, 2.85]], () => `n${++made}`)
+const cutUp = layout(talk)
+assert.equal(saved, 0.35)
+assert.deepEqual(cutUp.items.filter((it) => it.track === MAIN).map((it) => [it.id, it.in, it.out]), [['A', 0, 1], ['T', 1, 2.15], ['n1', 2.85, 9], ['after', 0, 1]])
+assert.equal(cutUp.items.filter((it) => it.tied).length, 2)
+assert.equal(cutUp.items.find((it) => it.id === 'after')!.start, 1 + 4 - 0.35)
+// Smooth keys: the same ends, but slow at both (a quarter of the way through it's gone 15.6%, not 25%), halfway at the
+// middle; keys added after are smooth too, and cutting keeps it.
+const eased = { ...clipA, keys: { zoom: [{ t: 0, v: 1 }, { t: 2, v: 2 }] } }
+smoothKeys(eased, 'zoom', true)
+assert.deepEqual([valueAt(eased.keys.zoom, 0, 0), valueAt(eased.keys.zoom, 0.5, 0), valueAt(eased.keys.zoom, 1, 0), valueAt(eased.keys.zoom, 2, 0)], [1, 1.15625, 1.5, 2])
+toggleKey(eased, 'zoom', 1.5, 1.8)
+assert.ok(eased.keys!.zoom!.every((k) => k.ease))
+const [e1, e2] = splitAt(eased, 1, 'e2')!
+assert.ok([...e1.keys!.zoom!, ...e2.keys!.zoom!].every((k) => k.ease))
+smoothKeys(eased, 'zoom', false)
+assert.ok(eased.keys!.zoom!.every((k) => !('ease' in k)))
+// Typewriter: a letter every 0.05 s (spaces don't count), all in by half the text's length; a long text adds several
+// letters a step (at most 60 pictures); typing a typed text never shows a letter before its time.
+assert.deepEqual(typeTimes('ab c', 3), [[1, 0], [2, 0.05], [3, 0.1]])
+assert.deepEqual(typeTimes('abcd', 0.2).map(([, at]) => at), [0, 0.025, 0.05, 0.075])
+const long = typeTimes('x'.repeat(150), 20)
+assert.ok(long.length <= 60 && long.at(-1)![0] === 150 && long[0][0] === 3)
+assert.deepEqual([typedAt('ab c', 3, 0), typedAt('ab c', 3, 0.06), typedAt('ab c', 3, 9)], [1, 2, 3])
+assert.equal(animAt('type', undefined, 0, 2).opacity, 1, 'typing does its own appearing')
+// Loops: bounce is in place at each beat and highest halfway; pulse is normal size at each beat, largest halfway.
+assert.ok(near(loopAt('bounce', 0).y, 0) && near(loopAt('bounce', 0.4).y, -0.03) && near(loopAt('bounce', 0.8).y, 0))
+assert.ok(near(loopAt('pulse', 0).scale, 1) && near(loopAt('pulse', 0.4).scale, 1.12) && loopAt(undefined, 0.4).scale === 1)
+// Wipes, slides and circles overlap like a crossfade (shortening the video, kept in one batch); dips and zooms don't.
+assert.ok(overlaps({ type: 'wipe' }) && overlaps({ type: 'slide' }) && overlaps({ type: 'circle' }) && !overlaps({ type: 'black' }) && !overlaps(undefined))
+assert.equal(overlap({ ...clipA, out: 4 }, { ...clipB, transition: { type: 'slide', seconds: 0.5 } }), 0.5)
+const slid = layout({ ...linked, items: [{ ...clipA, out: 4 }, { ...clipB, transition: { type: 'circle' as const, seconds: 0.6 } }] })
+assert.equal(slid.items[1].start, 3.4)
+// Slip: same place and length, another part of the file, never past either end of it.
+const slipped = { ...clipB, source: 5 }
+slip(slipped, { ...clipB, source: 5 }, 1.5)
+assert.deepEqual([slipped.in, slipped.out, slipped.start], [1.5, 4.5, 2])
+slip(slipped, { ...clipB, source: 5 }, 9)
+assert.deepEqual([slipped.in, slipped.out], [2, 5])
+slip(slipped, { ...clipB, source: 5 }, -1)
+assert.deepEqual([slipped.in, slipped.out], [0, 3])
+// Roll: the cut moves, A grows as much as B shrinks; capped by A's file (4 s) and by B keeping 0.1 s.
+const [ra, rb] = [{ ...clipA, source: 4 }, { ...clipB }]
+assert.equal(roll(ra, rb, { ...clipA, source: 4 }, clipB, 0.5), 0.5)
+assert.deepEqual([ra.out, rb.in, rb.start, rb.out], [2.5, 0.5, 2.5, 3])
+assert.equal(roll(ra, rb, { ...clipA, source: 4 }, clipB, 5), 2)
+assert.equal(roll(ra, rb, { ...clipA, source: 4 }, { ...clipB, in: 0.3 }, -1), -0.3)
+assert.deepEqual([ra.out, rb.in], [1.7, 0])
+// Beats: a hit every 0.5 s over a steady hum (with a softer one between, too weak to count) is found on each hit.
+const song = new Uint8Array(4 * PEAKS).fill(60)
+for (let t = 0.5; t < 4; t += 0.5) song.fill(200, Math.round(t * PEAKS), Math.round(t * PEAKS) + 8)
+for (let t = 0.75; t < 4; t += 0.5) song.fill(75, Math.round(t * PEAKS), Math.round(t * PEAKS) + 8)
+assert.deepEqual(beatsIn(song, 0, 4), [0.5, 1, 1.5, 2, 2.5, 3, 3.5])
+assert.deepEqual(beatsIn(song, 1.2, 2.6), [1.5, 2, 2.5])
+assert.deepEqual(beatsIn(new Uint8Array(400).fill(90), 0, 2), [])
 // Slow clips chain atempo, which only goes down to 0.5×.
+assert.equal(atempo(1), 'anull')
 assert.equal(atempo(1.25), 'atempo=1.25')
 assert.equal(atempo(0.25), 'atempo=0.5,atempo=0.5')
 assert.equal(atempo(0.1), 'atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.8')
@@ -253,6 +353,14 @@ console.log('Transcript parts ok.')
   const gone = structuredClone(p)
   removeItems(gone, ['A'])
   assert.equal(at(layout(gone)), '0,3,5')
+  // A note whose clip was deleted still follows: the clip after it, or at the end of the video the one before.
+  const long = layout({ ...p, items: [...p.items, v('C', 8)] })
+  const without = (x: typeof p, ...ids: string[]) => (removeItems((x = structuredClone(x)), ids), layout(x))
+  const trimmed = (x: typeof p) => layout({ ...x, items: x.items.map((it) => (it.id === 'A' ? { ...it, duration: 1 } as Item : it)) })
+  assert.equal(at(without(long, 'B')), '1,4,5')
+  assert.equal(at(trimmed(without(long, 'B'))), '1,1,5')
+  assert.equal(at(without(long, 'A', 'B')), '0,0,1')
+  assert.deepEqual([at(without(p, 'B')), without(p, 'B').notes![1].link], ['1,4,5', 'A'])
 }
 
 // A file's date from a camera's name for it; numbers that aren't a date are left alone.
@@ -269,6 +377,17 @@ for (const n of ['clip.mp4', 'a-20269912133310.mp4', '120261212133310.mp4']) ass
   // clip 20 crossfades into 19 (it starts before 19 ends): it stays in the first batch, and so does a chain after it.
   const faded = plain.map((c, i) => (i === 20 ? clip(19.5, true) : i === 21 ? clip(20, true) : c))
   assert.deepEqual(batchesOf(faded, 20).map((g) => g.length), [22, 20, 3])
+  // For export, clips are put on whole frames without drifting: however many, each starts within half a frame of its own
+  // time and ends where the next one starts.
+  const fps = 24
+  const cut = onFrames(Array.from({ length: 213 }, (_, i) => ({ start: +(i * 2.537).toFixed(3), length: 2.5370001 })), fps)
+  cut.forEach((c, i) => {
+    assert.ok(Math.abs(c.start - i * 2.537) <= 0.5 / fps + 0.001, `clip ${i} starts at ${c.start}`)
+    if (cut[i + 1]) assert.equal(Math.round((c.start + c.length) * fps), Math.round(cut[i + 1].start * fps))
+  })
+  // A label over the join of two batches is drawn in both.
+  const label = [{ start: 9, length: 2 }]
+  assert.deepEqual([within(label, 0, 10), within(label, 10, 20), within(label, 11, 20)].map((x) => x.length), [1, 1, 0])
   console.log('Batches ok.')
 }
 
@@ -401,6 +520,17 @@ function upgradeForCheck() {
   assert.equal(m.hist[1][255], 4)
   assert.deepEqual([m.black, m.white], [0.5, 0.5])
   console.log('Grade ok.')
+}
+
+// An AI edit keeps its clip's own size and frame rate.
+{
+  const of = (size: string, fps: string) => Object.values(settingsOf(`Stream #0:0: Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le, ${size} [SAR 1:1 DAR 16:9], 90000 kb/s, ${fps} fps, ${fps} tbr`))
+  assert.deepEqual(of('3840x2160', '23.98'), ['2160p', 24])
+  assert.deepEqual(of('1080x1920', '29.97'), ['1080p', 30])
+  assert.deepEqual(of('2560x1440', '50'), ['2160p', 25])
+  assert.deepEqual(of('1280x720', '59.94'), ['720p', 60])
+  assert.deepEqual(of('1920x1080', '120'), ['1080p', 60])
+  assert.deepEqual(settingsOf('Stream #0:0: Audio: aac'), {})
 }
 
 // The queue: one job at a time, in order, and a failed one doesn't stop the rest.

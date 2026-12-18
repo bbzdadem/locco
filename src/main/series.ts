@@ -17,10 +17,11 @@ import { getTask } from './tasks'
 
 export const run = promisify(execFile)
 // ffmpeg, telling onProgress how far it is (0-1 of `seconds` of output), about twice a second. Fails the way run() does:
-// an error carrying stderr, with killed set when it ran past `timeout` ms.
-export function runProgress(args: string[], seconds: number, onProgress: (done: number) => void, timeout: number) {
+// an error carrying stderr, with killed set when it ran past `timeout` ms. `signal` stops it early.
+export function runProgress(args: string[], seconds: number, onProgress: (done: number) => void, timeout: number, signal?: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    const p = spawn(ffmpeg(), ['-progress', 'pipe:1', '-nostats', ...args])
+    // macOS gives an app 256 open files; a long edit's export has more clips, sounds, pictures and looks open than that.
+    const p = spawn('/bin/sh', ['-c', 'ulimit -n 10240; exec "$0" "$@"', ffmpeg(), '-progress', 'pipe:1', '-nostats', ...args], { signal })
     let stderr = ''
     let killed = false
     const timer = setTimeout(() => ((killed = true), p.kill('SIGKILL')), timeout)
@@ -606,7 +607,8 @@ export const ffmpeg = () => (app.isPackaged ? join(process.resourcesPath, 'ffmpe
 export async function probe(path: string) {
   const err: string = await run(ffmpeg(), ['-hide_banner', '-i', path]).then(() => '', (e) => String(e.stderr ?? ''))
   const d = /Duration: (\d+):(\d+):([\d.]+)/.exec(err)
-  return { seconds: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0, audio: /Stream #\S+.*Audio:/.test(err) }
+  return { seconds: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0, audio: /Stream #\S+.*Audio:/.test(err), codec: /Audio: (\w+)/.exec(err)?.[1], video: /Video: (\w+)/.exec(err)?.[1],
+    hdr: /bt2020nc\/bt2020\/([\w-]+)/.exec(err)?.[1] } // its brightness curve, such as an iPhone's arib-std-b67
 }
 // One shot's voices laid on its clip's timeline (silence elsewhere), as long as the clip: the audio lip sync follows.
 export async function voiceTrack(video: string, voices: { file: string; at: number }[]) {

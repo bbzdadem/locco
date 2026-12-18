@@ -1,16 +1,17 @@
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeTheme, protocol, safeStorage, session, shell, systemPreferences } from 'electron'
+import { execFile } from 'node:child_process'
 import { createReadStream, existsSync, realpathSync } from 'node:fs'
 import { copyFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { chatModel, ELEVEN_VOICES, setElevenVoices } from '../shared/models'
-import type { Attachment, Character, ChatEvent, ClipRange, EditProject, GenerateRequest, GradeRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings, Style } from '../shared/types'
+import type { Attachment, Character, ChatEvent, ClipRange, EditProject, GenerateRequest, GradeRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings, Style, TextStyle } from '../shared/types'
 import {
   cancelCall, deleteChat, deleteProject, enhancePrompt, exportMarkdown, getMessages, listChats, listProjects, moveChat, pinChat, regenerate,
   renameChat, runCall, saveProject, searchChats, send, stopChat,
 } from './chat'
 import { dirs, getSetting, openDb, setSetting, usage } from './db'
-import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProjects as listEdits, listVersions, renderProject, saveProject as saveEdit, saveVersion, sound, SOUNDS, thumb, waveform, wordsIn } from './editor'
+import { cover, deleteProject as deleteEdit, extractSound, proxy, getVersion, listProjects as listEdits, listVersions, renderProject, saveProject as saveEdit, saveVersion, sound, listMemes, listSounds, thumb, waveform, wordsIn } from './editor'
 import { cliArgs, runCli } from './cli'
 import { addLook, clearLut, conversionFor, importVideo, listLooks, lutName, seedLooks, setLut } from './footage'
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
@@ -224,11 +225,13 @@ app.whenReady().then(async () => {
   ipcMain.handle('edits:render', (e, req: ProjectRender) => renderProject(req, (done) => e.sender.send('edits:progress', done)))
   ipcMain.handle('edits:words', (_e, ref: Ref, from: number, to: number) => wordsIn(ref, from, to))
   ipcMain.handle('edits:waveform', (_e, ref: Ref) => waveform(ref))
-  ipcMain.handle('edits:extractSound', (_e, ref: Ref, from: number, to: number, speed: number, reverse: boolean) => extractSound(ref, from, to, speed, reverse))
+  ipcMain.handle('edits:extractSound', (_e, ref: Ref) => extractSound(ref))
+  ipcMain.handle('edits:proxy', (_e, ref: Ref) => proxy(ref))
   ipcMain.handle('edits:versions', (_e, id: string) => listVersions(id))
   ipcMain.handle('edits:version', (_e, id: string) => getVersion(id))
   ipcMain.handle('edits:saveVersion', (_e, p: EditProject, label: string) => saveVersion(p, label))
-  ipcMain.handle('edits:sounds', () => Object.entries(SOUNDS).map(([id, x]) => ({ id, label: x.label })))
+  ipcMain.handle('edits:sounds', () => listSounds())
+  ipcMain.handle('edits:memes', () => listMemes())
   ipcMain.handle('edits:sound', (_e, name: string) => sound(name))
   ipcMain.handle('edits:cover', (_e, file: string, t: number) => cover(file, t))
   ipcMain.handle('chat:send', (_e, req: SendRequest) => send(req, emit))
@@ -246,6 +249,14 @@ app.whenReady().then(async () => {
   ipcMain.handle('looks:frame', (_e, clip: ClipRange & { conv?: string }) => clipFrame(clip))
   ipcMain.handle('styles:list', () => JSON.parse(getSetting('styles') || '[]') as Style[])
   ipcMain.handle('styles:save', (_e, styles: Style[]) => void setSetting('styles', JSON.stringify(styles)))
+  // The font families installed on this Mac, from its font manager (half a second; system_profiler takes seven), asked
+  // once a launch. Ones whose name starts with a dot are the system's hidden ones.
+  let fonts: Promise<string[]> | undefined
+  ipcMain.handle('fonts:list', () => (fonts ??= new Promise<string[]>((done) => execFile('osascript', ['-l', 'JavaScript', '-e',
+    'ObjC.import("AppKit"); ObjC.deepUnwrap($.NSFontManager.sharedFontManager.availableFontFamilies).join("\\n")'],
+    (e, out) => done(e ? [] : out.split('\n').map((f) => f.trim()).filter((f) => f && !f.startsWith('.')).sort((a, b) => a.localeCompare(b)))))))
+  ipcMain.handle('textStyles:list', () => JSON.parse(getSetting('textStyles') || '[]') as TextStyle[])
+  ipcMain.handle('textStyles:save', (_e, styles: TextStyle[]) => void setSetting('textStyles', JSON.stringify(styles)))
   ipcMain.handle('looks:measure', (_e, clip: ClipRange & { conv?: string }) => measureClip(clip))
   ipcMain.handle('looks:claude', (_e, req: GradeRequest) => gradeWithClaude(req))
   ipcMain.handle('settings:lut', async (_e, name: string | null, text?: string) => (name ? await setLut(name, text ?? '') : await clearLut(), settings()))

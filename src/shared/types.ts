@@ -234,49 +234,73 @@ export type TrackKind = 'video' | 'text' | 'audio'
 // picture or text track out of the preview and the export; locked keeps its items from being selected or moved.
 export type Track = { id: string; kind: TrackKind; name: string; muted?: boolean; solo?: boolean; volume?: number; hidden?: boolean; locked?: boolean }
 // A setting that changes over an item: its value at seconds from the item's start, straight lines in between, held
-// before the first and after the last.
-export type Key = { t: number; v: number }
+// before the first and after the last. ease makes the change from this key to the next start and end gently.
+export type Key = { t: number; v: number; ease?: boolean }
 export type KeyProp = 'volume' | 'zoom' | 'x' | 'y' | 'opacity' | 'rotate'
 export type Keys = Partial<Record<KeyProp, Key[]>>
 // Timeline items, one kind each: a video clip, a picture, a sound or a text. start is the time on the timeline (worked out
 // for the main track, set freely on the others). link is the id of a video-track clip the item belongs to (its extracted
-// sound, a voice line, the shot's text): it moves when that clip moves, is cut with it and goes when it's deleted. keys
+// sound, a voice line, the shot's text): it moves when that clip moves and is cut with it; deleting the clip keeps it. keys
 // are its keyframed settings.
 type ItemBase = { id: string; track: string; start: number; label: string; link?: string; keys?: Keys }
 // How a video-track picture starts after the one before: a crossfade (the two overlap for its length, so the video gets
-// that much shorter), a dip through black or white (that long on each side of the cut), or a zoom settling in.
-export type Transition = { type: 'fade' | 'black' | 'flash' | 'zoom'; seconds: number }
+// that much shorter), a dip through black or white (that long on each side of the cut), or a zoom settling in. Wipe, slide
+// and circle overlap as a crossfade does: the new clip wipes in from the right, pushes the old one out to the left, or
+// opens in a growing circle.
+export type Transition = { type: 'fade' | 'black' | 'flash' | 'zoom' | 'wipe' | 'slide' | 'circle'; seconds: number }
 // Pictures (clips and stills). On the video track: fit is how a picture of another shape fills the frame (cropped to fill
 // it, whole with bars in the project's background colour, or whole over a blurred copy of itself); pan and tilt reframe
 // it (-1…1: left to right, top to bottom) and zoom enlarges it; motion is movement over the clip. On an overlay track:
 // scale is its width (0-1 of the frame), x and y place its centre, rotate turns it (degrees), opacity fades it, crop
-// trims its edges (0-1 of the picture from each side). flip mirrors either. Colour is the Look (below).
+// trims its edges (0-1 of the picture from each side), enter and exit animate it in and out. flip mirrors either. fx are
+// effects on a video-track picture. Colour is the Look (below).
 export type Fit = 'fill' | 'fit' | 'blur'
+export type Effect = 'bw' | 'sepia' | 'invert' | 'blur' | 'vignette' | 'grain' | 'shake' | 'stabilize'
+// Green screen (chroma): the colour taken out of an overlay (similarity: how far from it still goes, 0-1). Blend: how an overlay
+// mixes with what's under it. Censor: a blurred box on a video-track clip (x, y its centre, w, h its size, parts of the frame).
+export type Chroma = { color: string; similarity: number }
+export type Blend = 'screen' | 'multiply' | 'overlay'
+export type Censor = { x: number; y: number; w: number; h: number }
+// How an overlay or a text comes in or goes out (see animAt() in shared/timeline); type, for a text coming in, writes it
+// letter by letter. loop keeps it moving while it's on screen (loopAt).
+export type Anim = 'fade' | 'slide-up' | 'slide-down' | 'slide-left' | 'slide-right' | 'pop' | 'type'
+export type Loop = 'bounce' | 'pulse'
 export type Crop = { l: number; t: number; r: number; b: number }
 type PictureFields = {
   fit?: Fit; pan?: number; tilt?: number; zoom?: number; motion?: Motion; transition?: Transition
-  scale?: number; x?: number; y?: number; rotate?: number; opacity?: number; crop?: Crop; flip?: boolean
+  scale?: number; x?: number; y?: number; rotate?: number; opacity?: number; crop?: Crop; flip?: boolean; enter?: Anim; exit?: Anim; loop?: Loop; fx?: Effect[]
+  chroma?: Chroma; blend?: Blend; censor?: Censor
 } & Look
-// Sound settings: balance is left (-1) to right (1); fades are seconds at either end.
-type SoundFields = { volume?: number; fadeIn?: number; fadeOut?: number; balance?: number }
+// Sound settings: balance is left (-1) to right (1); fades are seconds at either end; clean takes out background noise
+// and rumble (wind, traffic, hum), lightly or strongly.
+export type Clean = 'light' | 'strong'
+// A voice effect, heard in the export: lower or higher (same speed), an echo, a phone/radio voice, a robot.
+export type VoiceFx = 'deep' | 'high' | 'echo' | 'radio' | 'robot'
+type SoundFields = { volume?: number; fadeIn?: number; fadeOut?: number; balance?: number; clean?: Clean; voice?: VoiceFx }
 // in and out are seconds in the source file; source is the file's length. reverse plays it backwards.
 type VideoFields = ItemBase & PictureFields & SoundFields & { media: 'video'; ref: Ref; source?: number; in: number; out: number; speed: number; hold?: number; sound?: boolean; reverse?: boolean }
 type ImageFields = ItemBase & PictureFields & { media: 'image'; ref: Ref; duration: number }
 // duck lowers it while someone speaks (music does by default), to duckTo of its volume (0.3 unless set). speed keeps the
-// pitch.
-type AudioFields = ItemBase & SoundFields & { media: 'audio'; ref: Ref; source?: number; in: number; out: number; speed?: number; duck?: boolean; duckTo?: number }
+// pitch. tied is a clip's own extracted sound (link is the clip): it always plays the same part of the file as the clip, at
+// the same time, speed and direction (see layout() in shared/timeline), until it's disconnected.
+type AudioFields = ItemBase & SoundFields & { media: 'audio'; ref: Ref; source?: number; in: number; out: number; speed?: number; duck?: boolean; duckTo?: number; tied?: boolean; reverse?: boolean }
 // A word of a word-by-word caption: seconds from the caption's own start.
 export type Word = { text: string; start: number; end: number }
-export type Font = 'sans' | 'rounded' | 'serif' | 'mono' | 'impact'
+// One of the five built in, or the name of any font family installed on the Mac.
+export type Font = 'sans' | 'rounded' | 'serif' | 'mono' | 'impact' | (string & {})
 // 'box' draws it on a coloured box; color is the text's colour (the box's, for 'box'); size scales it; x and y place its
-// centre (0-1 of the frame) instead of position; anim is how it comes and goes; words make it a word-by-word caption (the
+// centre (0-1 of the frame) instead of position; enter and exit are how it comes and goes; words make it a word-by-word caption (the
 // word being said lights up, in hlColor). width is the most a line can take (0-1 of the frame); outline scales the
 // outline's thickness (0 for none); boxAlpha is the box's opacity.
 type TextFields = ItemBase & {
   text: string; duration: number; style?: 'caption' | 'title' | 'box'; position?: 'top' | 'middle' | 'bottom'; color?: string; size?: number
-  x?: number; y?: number; anim?: 'fade' | 'slide'; words?: Word[]
+  x?: number; y?: number; enter?: Anim; exit?: Anim; loop?: Loop; words?: Word[]
   font?: Font; align?: 'left' | 'center' | 'right'; width?: number; outline?: number; shadow?: boolean; boxAlpha?: number; hlColor?: string
+  // How the word being said stands out: its colour (hlColor), a box of that colour behind it, or bigger in that colour.
+  hlStyle?: 'color' | 'box' | 'big'
 }
+// A text's look saved under a name, to put on any text (see TEXT_LOOK in shared/timeline).
+export type TextStyle = { id: string; name: string; look: Partial<TextFields> }
 // Each kind has only its own fields: reading another kind's field gives undefined, setting one doesn't compile.
 type AnyItem = VideoFields | ImageFields | AudioFields | TextFields
 type KeysOf<T> = T extends unknown ? keyof T : never
@@ -334,12 +358,14 @@ export type EditProject = {
   markers?: number[]
   notes?: Note[]
   episode?: { series: string; episode: string }
+  // Starred in the Edit list: its layers and sounds wait in every edit of its shape, under Library › Animations.
+  starred?: boolean
   createdAt: number
 }
 export type Resolution = '720p' | '1080p' | '2160p'
 // What ffmpeg renders for a project: everything resolved to files and seconds. Text arrives as full-frame PNGs. Overlays
 // and texts carry their track's place in the list (layer), and are drawn in that order. Keys are in each item's seconds.
-type SoundOut = { volume: number; fadeIn: number; fadeOut: number; balance: number; keys?: Keys }
+type SoundOut = { volume: number; fadeIn: number; fadeOut: number; balance: number; clean?: Clean; voice?: VoiceFx; keys?: Keys }
 export type ProjectRender = {
   name: string
   aspect: Aspect
@@ -352,10 +378,12 @@ export type ProjectRender = {
   // 'high' is a larger, sharper file; range exports only that part (seconds of the timeline).
   quality?: 'standard' | 'high'
   range?: [number, number]
-  main: (SoundOut & { ref: Ref; media: 'video' | 'image'; start: number; in: number; out: number; length: number; speed: number; reverse: boolean; fit: Fit; pan: number; tilt: number; zoom: number; flip: boolean; sound: boolean; motion?: Motion; transition?: Transition; look?: Look })[]
+  main: (SoundOut & { ref: Ref; media: 'video' | 'image'; start: number; in: number; out: number; length: number; speed: number; reverse: boolean; fit: Fit; pan: number; tilt: number; zoom: number; flip: boolean; sound: boolean; motion?: Motion; transition?: Transition; look?: Look; fx?: Effect[]; censor?: Censor })[]
   // Pictures and clips laid over the main track (picture in picture, logos, screen recordings).
-  overlays: (SoundOut & { layer: number; ref: Ref; media: 'video' | 'image'; start: number; in: number; out: number; length: number; speed: number; x: number; y: number; scale: number; rotate: number; opacity: number; crop?: Crop; flip: boolean; sound: boolean; look?: Look })[]
-  texts: { layer: number; ref: Ref; start: number; length: number; anim?: Item['anim'] }[]
+  overlays: (SoundOut & { layer: number; ref: Ref; media: 'video' | 'image'; start: number; in: number; out: number; length: number; speed: number; x: number; y: number; scale: number; rotate: number; opacity: number; crop?: Crop; flip: boolean; sound: boolean; look?: Look; enter?: Anim; exit?: Anim; loop?: Loop; chroma?: Chroma; blend?: Blend })[]
+  // cx, cy: the text's centre (0-1 of the frame), which pop grows from.
+  // loopFrom: seconds into the loop at its start (a typed text is several pictures, the loop runs on across them).
+  texts: { layer: number; ref: Ref; start: number; length: number; enter?: Anim; exit?: Anim; loop?: Loop; loopFrom?: number; cx: number; cy: number }[]
   // duck: the times (in the item's own seconds) when it's lowered under speech, and how low it goes.
-  audio: (SoundOut & { ref: Ref; start: number; in: number; out: number; speed: number; duck?: [number, number][]; duckTo: number })[]
+  audio: (SoundOut & { ref: Ref; start: number; in: number; out: number; speed: number; reverse: boolean; duck?: [number, number][]; duckTo: number })[]
 }

@@ -145,14 +145,15 @@ A timeline editor for putting videos together, whether they come from a Series o
   - **Frame**: fill the frame (crop, bars or blurred background), reframe, zoom, mirror. For overlays, also size, position, rotation, opacity and crop.
   - **Motion**: push in, pull out or pan across a clip, and the transition into it (cut, crossfade, dip to black, flash, zoom).
   - **Timing**: speed, speed ramps, playing backwards, holding the last frame.
-  - **Sound**: clip sound on or off, volume, fades, left and right balance, and **Extract sound** to move it to its own track.
+  - **Sound**: clip sound on or off, volume, fades, left and right balance, and **Extract sound** to put it on its own track, unchanged in quality. It stays connected: it moves, trims and splits with its clip until you press **Disconnect**.
   - **Colour**: brightness, contrast, saturation and warmth, with **Apply to all clips** so AI clips match.
+- **Library**: sounds and meme clips ready in every project. Add your own by putting files named `pack-<name>.wav` or `meme-<name>.mp4` in locco's `media` folder. Star an edit in the Edit list and its layers and sounds wait under Library › Animations in every edit of the same shape: click to put them in at the playhead.
 - **Text and captions**: outline, title or box styles, fonts, colours, position and how they come in. Automatic captions light up each word as it's spoken.
 - **Audio**: music can lower itself while someone speaks.
 - **Keys** (◆) make a setting change over the length of a clip.
 - Deleting a clip leaves its extracted sound and any text in place.
 - Edits can be duplicated from the **Your edits** list.
-- **Export** to MP4 at up to 1080p, the whole video or just a marked part.
+- **Export** to MP4 at up to 4K, the whole video or just a marked part. Long edits are made in parts on the Mac’s video chip and joined without encoding them again.
 
 **Keyboard shortcuts**
 

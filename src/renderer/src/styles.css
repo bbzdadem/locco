@@ -108,3 +108,91 @@ select:not(.opacity-0) {
   background-repeat: no-repeat;
   background-position: right 0.7rem center;
 }
+
+/* Demo tiles (Demo.tsx): a day scene, an evening scene for the clip a transition goes into, and a text chip. Each
+   preview loops every 2.4 s. With reduced motion they play only while the pointer is over them. */
+.demo-scene, .demo-over { position: absolute; inset: 0; }
+.demo-scene {
+  background:
+    radial-gradient(circle at 72% 30%, #ffd166 0 12%, transparent 13%),
+    linear-gradient(to top, #2d6a4f 0 30%, transparent 30%),
+    linear-gradient(#4f9fe0, #a9d6f5);
+}
+.demo-b {
+  background:
+    radial-gradient(circle at 28% 42%, #fff4d6 0 10%, transparent 11%),
+    linear-gradient(to top, #5b3420 0 28%, transparent 28%),
+    linear-gradient(#e76f51, #f4a261);
+}
+.demo-chip { border-radius: 4px; background: #fff; color: #111; padding: 1px 5px; font-size: 11px; font-weight: 700; box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); }
+.demo * { animation-duration: 2.4s; animation-iteration-count: infinite; animation-timing-function: ease-out; }
+.demo .d-rev { animation-direction: reverse; animation-timing-function: ease-in; }
+@media (prefers-reduced-motion: reduce) {
+  .demo * { animation-play-state: paused; }
+  button:hover .demo * { animation-play-state: running; }
+}
+
+/* Coming in (going out is the same, backwards) */
+.d-in-none { animation-name: d-in-none; }
+.d-in-fade { animation-name: d-in-fade; }
+.d-in-pop { animation-name: d-in-pop; }
+.d-in-slide-up { animation-name: d-in-slide-up; }
+.d-in-slide-down { animation-name: d-in-slide-down; }
+.d-in-slide-left { animation-name: d-in-slide-left; }
+.d-in-slide-right { animation-name: d-in-slide-right; }
+.d-in-type { animation-name: d-in-type; }
+@keyframes d-in-none { 0%, 29.9% { opacity: 0; } 30%, 100% { opacity: 1; } }
+@keyframes d-in-fade { 0%, 10% { opacity: 0; } 40%, 100% { opacity: 1; } }
+@keyframes d-in-pop { 0%, 10% { transform: scale(0); } 26% { transform: scale(1.2); } 34%, 100% { transform: scale(1); } }
+@keyframes d-in-slide-up { 0%, 10% { transform: translateY(140%); opacity: 0; } 36%, 100% { transform: none; opacity: 1; } }
+@keyframes d-in-slide-down { 0%, 10% { transform: translateY(-140%); opacity: 0; } 36%, 100% { transform: none; opacity: 1; } }
+@keyframes d-in-slide-left { 0%, 10% { transform: translateX(160%); opacity: 0; } 36%, 100% { transform: none; opacity: 1; } }
+@keyframes d-in-slide-right { 0%, 10% { transform: translateX(-160%); opacity: 0; } 36%, 100% { transform: none; opacity: 1; } }
+@keyframes d-in-type { 0%, 10% { clip-path: inset(0 100% 0 0); animation-timing-function: steps(5, end); } 50%, 100% { clip-path: inset(0 0 0 0); } }
+
+/* While it's on screen */
+.d-loop-bounce { animation: d-loop-bounce 0.8s ease-in-out infinite; }
+.d-loop-pulse { animation: d-loop-pulse 0.8s ease-in-out infinite; }
+@keyframes d-loop-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-45%); } }
+@keyframes d-loop-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.2); } }
+
+/* Effects */
+.d-fx-bw { filter: grayscale(1); }
+.d-fx-sepia { filter: sepia(1); }
+.d-fx-invert { filter: invert(1); }
+.d-fx-blur { filter: blur(2px); transform: scale(1.1); }
+.d-fx-shake { transform: scale(1.12); animation: d-shake 0.35s steps(1) infinite; }
+.d-fx-stabilize { transform: scale(1.12); animation: d-steady 2.4s steps(1) infinite; }
+.d-over-vignette { background: radial-gradient(ellipse closest-corner, transparent 35%, rgb(0 0 0 / 0.85) 115%); }
+.d-over-grain {
+  opacity: 0.55; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.2' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: d-grain 0.4s steps(1) infinite;
+}
+@keyframes d-shake { 0% { translate: 0 0; } 25% { translate: -3px 2px; } 50% { translate: 3px -2px; } 75% { translate: -2px -3px; } }
+/* Stabilise: shaky for the first half, then steady. */
+@keyframes d-steady {
+  0% { translate: 0 0; } 6% { translate: -3px 2px; } 12% { translate: 3px -2px; } 18% { translate: -2px -3px; }
+  24% { translate: 2px 3px; } 30% { translate: -3px -1px; } 36% { translate: 3px 2px; } 42% { translate: -1px -3px; } 48%, 100% { translate: 0 0; }
+}
+@keyframes d-grain { 0% { background-position: 0 0; } 25% { background-position: -23px 41px; } 50% { background-position: 37px -17px; } 75% { background-position: -11px -29px; } }
+
+/* Transitions: the day (first clip) turns into the evening (the next). */
+.d-tr-cut { animation-name: d-tr-cut; }
+.d-tr-fade { animation-name: d-tr-fade; }
+.d-tr-zoom { animation-name: d-tr-zoom; }
+.d-tr-wipe { animation-name: d-tr-wipe; }
+.d-tr-slide { animation-name: d-tr-slide; }
+.d-tr-slide-a { animation-name: d-tr-slide-a; }
+.d-tr-circle { animation-name: d-tr-circle; }
+.d-dip { animation-name: d-dip; animation-timing-function: linear; }
+.d-dip-black { background: #000; }
+.d-dip-flash { background: #fff; }
+@keyframes d-tr-cut { 0%, 49.9% { opacity: 0; } 50%, 100% { opacity: 1; } }
+@keyframes d-tr-fade { 0%, 30% { opacity: 0; } 65%, 100% { opacity: 1; } }
+@keyframes d-tr-zoom { 0%, 49.9% { opacity: 0; transform: scale(1.4); } 50% { opacity: 1; transform: scale(1.4); } 72%, 100% { opacity: 1; transform: scale(1); } }
+@keyframes d-tr-wipe { 0%, 30% { clip-path: inset(0 0 0 100%); } 65%, 100% { clip-path: inset(0 0 0 0); } }
+@keyframes d-tr-slide { 0%, 30% { transform: translateX(100%); } 65%, 100% { transform: translateX(0); } }
+@keyframes d-tr-slide-a { 0%, 30% { transform: translateX(0); } 65%, 100% { transform: translateX(-100%); } }
+@keyframes d-tr-circle { 0%, 30% { clip-path: circle(0% at 50% 50%); } 65%, 100% { clip-path: circle(75% at 50% 50%); } }
+@keyframes d-dip { 0%, 35% { opacity: 0; } 50% { opacity: 1; } 65%, 100% { opacity: 0; } }

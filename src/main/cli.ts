@@ -10,7 +10,7 @@ import { app, BrowserWindow } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { transcriptParts } from '../shared/timeline'
+import { settingsOf, transcriptParts } from '../shared/timeline'
 import type { Ref } from '../shared/types'
 import { db, dirs } from './db'
 import { type Spoken, wordsCache, wordsIn } from './editor'
@@ -114,6 +114,12 @@ async function render(cutPath: string) {
   // Files given by path anywhere in the list (clips, music) are copied in first; the renderer only sees locco files.
   for (const x of [...(cut.clips ?? []), ...(cut.music ? [cut.music] : [])])
     if (x.path) (x.file = (await importFile(x.path)).file), delete x.path
+  // The edit keeps its footage's own size (the largest, when clips differ) and the first clip's frame rate, unless the
+  // cut list says otherwise.
+  const files = [...new Set<string>((cut.clips ?? []).filter((c: { media?: string }) => c.media !== 'image').map((c: { file: string }) => c.file))]
+  const own = await Promise.all(files.map((file) => run(ffmpeg(), ['-hide_banner', '-i', pathOf({ kind: 'media', file })]).then(() => settingsOf(''), (e) => settingsOf(String(e.stderr ?? '')))))
+  cut.resolution ??= (['2160p', '1080p', '720p'] as const).find((r) => own.some((o) => o.resolution === r))
+  cut.fps ??= own[0]?.fps
   const win = new BrowserWindow({ show: false, webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true } })
   if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await win.loadFile(join(__dirname, '../renderer/index.html'))

@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Tone } from '../shared/grade'
-import type { Attachment, Character, Chat, ChatEvent, ChatHit, ClipRange, EditProject, Episode, GenerateRequest, GradeRequest, Look, MediaKind, Message, Project, ProjectRender, Ref, RenderRequest, ReviewIssue, Scene, SendRequest, Series, ShotPlan, Settings, Style, Task, UsageRow } from '../shared/types'
+import type { Attachment, Character, Chat, ChatEvent, ChatHit, ClipRange, EditProject, Episode, GenerateRequest, GradeRequest, Look, MediaKind, Message, Project, ProjectRender, Ref, RenderRequest, ReviewIssue, Scene, SendRequest, Series, ShotPlan, Settings, Style, Task, TextStyle, UsageRow } from '../shared/types'
 
 type Voice = { id: string; name: string; about: string; premade?: boolean }
 
@@ -61,12 +61,14 @@ const api = {
   deleteEdit: (id: string): Promise<void> => ipcRenderer.invoke('edits:delete', id),
   renderEdit: (req: ProjectRender): Promise<string> => ipcRenderer.invoke('edits:render', req),
   wordsIn: (ref: Ref, from: number, to: number): Promise<{ text: string; start: number; end: number }[]> => ipcRenderer.invoke('edits:words', ref, from, to),
-  waveform: (ref: Ref): Promise<Ref> => ipcRenderer.invoke('edits:waveform', ref),
-  extractSound: (ref: Ref, from: number, to: number, speed: number, reverse = false): Promise<{ ref: Ref; seconds: number }> => ipcRenderer.invoke('edits:extractSound', ref, from, to, speed, reverse),
+  waveform: (ref: Ref): Promise<Uint8Array> => ipcRenderer.invoke('edits:waveform', ref),
+  extractSound: (ref: Ref): Promise<{ ref: Ref; seconds: number }> => ipcRenderer.invoke('edits:extractSound', ref),
+  proxy: (ref: Ref): Promise<Ref | null> => ipcRenderer.invoke('edits:proxy', ref),
   versions: (id: string): Promise<{ id: string; at: number; label: string }[]> => ipcRenderer.invoke('edits:versions', id),
   version: (id: string): Promise<EditProject | null> => ipcRenderer.invoke('edits:version', id),
   saveVersion: (p: EditProject, label: string): Promise<void> => ipcRenderer.invoke('edits:saveVersion', p, label),
-  sounds: (): Promise<{ id: string; label: string }[]> => ipcRenderer.invoke('edits:sounds'),
+  sounds: (): Promise<{ id: string; label: string; pack: boolean }[]> => ipcRenderer.invoke('edits:sounds'),
+  memes: (): Promise<{ id: string; label: string }[]> => ipcRenderer.invoke('edits:memes'),
   sound: (name: string): Promise<Ref> => ipcRenderer.invoke('edits:sound', name),
   cover: (file: string, t: number): Promise<Ref> => ipcRenderer.invoke('edits:cover', file, t),
   send: (req: SendRequest): Promise<void> => ipcRenderer.invoke('chat:send', req),
@@ -90,6 +92,9 @@ const api = {
   clipFrame: (clip: ClipRange & { conv?: string }): Promise<{ w: number; h: number; rgb: Uint8Array }> => ipcRenderer.invoke('looks:frame', clip),
   listStyles: (): Promise<Style[]> => ipcRenderer.invoke('styles:list'),
   saveStyles: (styles: Style[]): Promise<void> => ipcRenderer.invoke('styles:save', styles),
+  listTextStyles: (): Promise<TextStyle[]> => ipcRenderer.invoke('textStyles:list'),
+  fonts: (): Promise<string[]> => ipcRenderer.invoke('fonts:list'),
+  saveTextStyles: (styles: TextStyle[]): Promise<void> => ipcRenderer.invoke('textStyles:save', styles),
   gradeWithClaude: (req: GradeRequest): Promise<{ look: Look; note: string }> => ipcRenderer.invoke('looks:claude', req),
   reveal: (ref: Ref): Promise<void> => ipcRenderer.invoke('files:reveal', ref),
   created: (files: (Ref | string)[]): Promise<(number | undefined)[]> => ipcRenderer.invoke('files:created', files),
